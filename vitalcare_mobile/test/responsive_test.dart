@@ -170,7 +170,6 @@ Object? _body(String path) {
           'amount': 150000,
           'total': 150000,
         },
-        'onlinePayment': true,
       },
     ];
   }
