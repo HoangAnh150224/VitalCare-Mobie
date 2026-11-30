@@ -31,6 +31,14 @@ class BandSyncSummary {
   bool finished = false;
 }
 
+/// Uploads one batch of readings; [pendingRecords] estimates how many the
+/// band still holds after this segment.
+typedef BandUpload =
+    Future<SyncResult> Function(
+      List<DeviceReading> readings,
+      int? pendingRecords,
+    );
+
 /// A connection to the patient's VitalCare band over BLE.
 class BandLink {
   BandLink._(this.deviceCode, this._device, this._control, this._sync);
@@ -44,8 +52,8 @@ class BandLink {
   final _subscriptions = <StreamSubscription<Object?>>[];
   bool _syncing = false;
 
-  static bool get supported =>
-      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  // In a browser the band is reached over Web Bluetooth (Chrome and Edge, on https or localhost).
+  static bool get supported => kIsWeb || Platform.isAndroid || Platform.isIOS;
 
   /// Realtime samples, one a second.
   Stream<LiveSample> get live => _live.stream;
@@ -65,13 +73,16 @@ class BandLink {
       );
     }
     final code = deviceCode.toUpperCase();
-    final state = await FlutterBluePlus.adapterState
-        .where((s) => s != BluetoothAdapterState.unknown)
-        .first
-        .timeout(
-          const Duration(seconds: 3),
-          onTimeout: () => BluetoothAdapterState.unknown,
-        );
+    // A browser does not report the adapter's state; it asks the user to pick the band instead.
+    final state = kIsWeb
+        ? BluetoothAdapterState.on
+        : await FlutterBluePlus.adapterState
+              .where((s) => s != BluetoothAdapterState.unknown)
+              .first
+              .timeout(
+                const Duration(seconds: 3),
+                onTimeout: () => BluetoothAdapterState.unknown,
+              );
     if (state == BluetoothAdapterState.unauthorized) {
       throw const BandException(
         'Hãy cho phép VitalCare dùng Bluetooth trong phần Cài đặt.',
@@ -100,7 +111,7 @@ class BandLink {
           timeout: const Duration(seconds: 15),
         );
       }
-      if (Platform.isAndroid) {
+      if (!kIsWeb && Platform.isAndroid) {
         // Larger packets make syncing faster; the band still works at the default MTU, only
         // in smaller chunks, so a refusal is not a reason to fail the connection.
         try {
@@ -174,6 +185,8 @@ class BandLink {
     FlutterBluePlus.cancelWhenScanComplete(subscription);
     await FlutterBluePlus.startScan(
       withServices: [Guid(bandServiceUuid)],
+      // Web Bluetooth only opens the services named when the device is picked.
+      webOptionalServices: [Guid(bandServiceUuid)],
       timeout: const Duration(seconds: 12),
     );
     await FlutterBluePlus.isScanning.where((s) => !s).first;
@@ -184,12 +197,11 @@ class BandLink {
   /// (size + CRC-32), uploaded with [upload] in batches of 500, and only then
   /// acknowledged so the band may delete it. A bad segment is aborted and
   /// asked for again once; a failed upload aborts and rethrows.
-  Future<BandSyncSummary> sync(
-    Future<SyncResult> Function(List<DeviceReading>) upload,
-  ) async {
+  Future<BandSyncSummary> sync(BandUpload upload) async {
     if (_syncing) throw const BandException('Đang đồng bộ dữ liệu.');
     _syncing = true;
     final summary = BandSyncSummary();
+    var pendingBytes = status.value?.pendingBytes;
     final packets = StreamController<SyncPacket>();
     final source = _sync.onValueReceived
         .where((v) => v.length >= 5)
@@ -232,6 +244,16 @@ class BandLink {
 
         final records = parseBandCsv(utf8.decode(bytes, allowMalformed: true));
         final readings = [for (final r in records) ?r.toReading(deviceCode)];
+        if (pendingBytes != null) {
+          pendingBytes = pendingBytes > bytes.length
+              ? pendingBytes - bytes.length
+              : 0;
+        }
+        final pendingRecords = pendingRecordsAfter(
+          pendingBytes,
+          bytes.length,
+          records.length,
+        );
         try {
           for (var i = 0; i < readings.length; i += _readings) {
             final result = await upload(
@@ -241,6 +263,7 @@ class BandLink {
                     ? readings.length
                     : i + _readings,
               ),
+              pendingRecords,
             );
             summary
               ..accepted += result.accepted
@@ -277,4 +300,19 @@ class BandLink {
       // Already gone.
     }
   }
+}
+
+/// Estimates how many records the band still holds from [pendingBytes], using
+/// the row size of a segment just read ([segmentBytes] for [segmentRecords]
+/// rows). Null when there is nothing to go by.
+@visibleForTesting
+int? pendingRecordsAfter(
+  int? pendingBytes,
+  int segmentBytes,
+  int segmentRecords,
+) {
+  if (pendingBytes == null || segmentRecords == 0 || segmentBytes == 0) {
+    return null;
+  }
+  return (pendingBytes * segmentRecords / segmentBytes).round();
 }

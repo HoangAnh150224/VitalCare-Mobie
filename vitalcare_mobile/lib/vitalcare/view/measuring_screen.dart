@@ -11,10 +11,10 @@ import 'measurement_result_screen.dart';
 /// Uploads what the band stored to the patient's record, then lets the band
 /// delete it.
 Future<BandSyncSummary> syncBand(BandLink link, String deviceCode) => link.sync(
-  (readings) => Api.instance.devices.uploadReadings(
+  (readings, pendingRecords) => Api.instance.devices.uploadReadings(
     deviceCode,
     readings,
-    pendingOnDevice: link.status.value?.pendingSegments,
+    pendingOnDevice: pendingRecords,
     battery: link.status.value?.battery,
   ),
 );
@@ -45,7 +45,9 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
   final _heartRates = <double>[];
   final _spo2s = <double>[];
   final _bodies = <double>[];
+  final _provisionalBodies = <double>[];
   final _skins = <double>[];
+  bool _bodyUncalibrated = false;
   bool _finishing = false;
 
   @override
@@ -72,7 +74,13 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
       _last = sample;
       if (sample.heartRateValid) _heartRates.add(sample.heartRate.toDouble());
       if (sample.spo2Valid) _spo2s.add(sample.spo2.toDouble());
-      if (sample.bodyTemperatureValid) _bodies.add(sample.bodyTemperature!);
+      if (sample.bodyTemperatureValid) {
+        _bodies.add(sample.bodyTemperature!);
+        if (sample.bodyTemperatureUncalibrated) _bodyUncalibrated = true;
+      }
+      if (sample.bodyTemperatureProvisional) {
+        _provisionalBodies.add(sample.bodyTemperature!);
+      }
       if (sample.skinTemperatureValid) _skins.add(sample.skinTemperature!);
     });
     if (_heartRates.length >= _target) _finish();
@@ -92,15 +100,22 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
       syncError = e;
     }
     if (!mounted) return;
+    // A settled temperature wins; otherwise the band's latest prediction,
+    // shown as provisional.
+    final settled = _average(_bodies);
+    final provisional = settled == null && _provisionalBodies.isNotEmpty
+        ? _provisionalBodies.last
+        : null;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => MeasurementResultScreen(
           measuredAt: DateTime.now(),
           heartRate: _average(_heartRates),
           spo2: _average(_spo2s),
-          bodyTemperature: _average(_bodies),
+          bodyTemperature: settled ?? provisional,
           skinTemperature: _average(_skins),
-          bodyUncalibrated: _last?.bodyTemperatureUncalibrated ?? false,
+          bodyProvisional: provisional != null,
+          bodyUncalibrated: settled != null && _bodyUncalibrated,
           sync: summary,
           syncError: syncError,
         ),
@@ -111,11 +126,22 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
   String get _bodyNote {
     final last = _last;
     final notes = [
+      if (last != null && last.bodyTemperatureProvisional) 'Số tạm thời',
+      if (last != null &&
+          last.bodyTemperatureValid &&
+          last.bodyTemperatureUncalibrated)
+        'Chưa hiệu chuẩn',
       if (last != null && last.skinTemperatureValid)
         'Da ${decimal(last.skinTemperature!)}°C',
-      if (last != null && last.bodyTemperatureUncalibrated) 'chưa hiệu chuẩn',
     ];
     return notes.isEmpty ? 'Ước tính' : notes.join(' · ');
+  }
+
+  String get _bodyStatus {
+    final last = _last;
+    if (last == null || last.bodyTemperatureValid) return 'Đang đo';
+    if (last.bodyTemperatureProvisional) return 'Đang ổn định nhiệt…';
+    return 'Cần đeo ít nhất 1 phút';
   }
 
   String get _hint {
@@ -138,6 +164,7 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
     String unit,
     IconData icon,
     Color color, {
+    List<double> series = const [],
     String status = 'Đang đo',
     String note = 'Trực tiếp',
   }) {
@@ -182,6 +209,20 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
                     style: const TextStyle(fontSize: 12, color: _ink),
                   ),
                 ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          // The last minute of readings: level while the value holds, up or down as it moves.
+          SizedBox(
+            height: 44,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _TracePainter(
+                series.length > _TracePainter.points
+                    ? series.sublist(series.length - _TracePainter.points)
+                    : series,
+                color,
               ),
             ),
           ),
@@ -319,6 +360,7 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
                               '%',
                               Icons.water_drop_outlined,
                               const Color(0xFF1F6F8A),
+                              series: _spo2s,
                             ),
                             _metric(
                               'Nhịp tim',
@@ -328,18 +370,22 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
                               ' bpm',
                               Icons.favorite_border_rounded,
                               const Color(0xFFB23A48),
+                              series: _heartRates,
                             ),
                             _metric(
                               'Nhiệt độ cơ thể (ước tính)',
-                              last != null && last.bodyTemperatureValid
-                                  ? decimal(last.bodyTemperature!)
+                              last?.bodyTemperature != null
+                                  ? decimal(last!.bodyTemperature!)
                                   : '--',
                               '°C',
                               Icons.thermostat_rounded,
                               const Color(0xFF8A5A12),
-                              status: last != null && !last.bodyTemperatureValid
-                                  ? 'Đang ổn định nhiệt…'
-                                  : 'Đang đo',
+                              series: _bodies.isNotEmpty
+                                  ? _bodies
+                                  : _provisionalBodies.isNotEmpty
+                                  ? _provisionalBodies
+                                  : _skins,
+                              status: _bodyStatus,
                               note: _bodyNote,
                             ),
                           ];
@@ -432,4 +478,53 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
       ),
     );
   }
+}
+
+/// A measure's last readings, one a second, newest at the right edge: the line
+/// runs level while the value holds and steps up or down as it changes. With
+/// no reading yet it lies flat and faint along the bottom.
+class _TracePainter extends CustomPainter {
+  _TracePainter(this.values, this.color);
+
+  static const points = 60;
+
+  final List<double> values;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final base = size.height - 5;
+    const top = 6.0;
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    if (values.isEmpty) {
+      canvas.drawLine(
+        Offset(0, base),
+        Offset(size.width, base),
+        line..color = color.withValues(alpha: 0.3),
+      );
+      return;
+    }
+    // A few units of room either way, so one step up or down shows without filling the card.
+    final low = values.reduce((a, b) => a < b ? a : b) - 3;
+    final high = values.reduce((a, b) => a > b ? a : b) + 3;
+    final step = size.width / (points - 1);
+    Offset at(int i) => Offset(
+      size.width - (values.length - 1 - i) * step,
+      base - (values[i] - low) / (high - low) * (base - top),
+    );
+    final path = Path()..moveTo(at(0).dx, at(0).dy);
+    for (var i = 1; i < values.length; i++) {
+      path.lineTo(at(i).dx, at(i).dy);
+    }
+    canvas.drawPath(path, line);
+    canvas.drawCircle(at(values.length - 1), 3, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_TracePainter old) => true;
 }
