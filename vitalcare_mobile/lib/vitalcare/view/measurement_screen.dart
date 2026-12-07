@@ -480,7 +480,7 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
                           ),
                           const SizedBox(width: 10),
                           _metric(
-                            'Nhiệt độ cơ thể',
+                            'Nhiệt độ',
                             Icons.thermostat_rounded,
                             const Color(0xFF8A5A12),
                           ),

@@ -373,7 +373,7 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
                               series: _heartRates,
                             ),
                             _metric(
-                              'Nhiệt độ cơ thể (ước tính)',
+                              'Nhiệt độ',
                               last?.bodyTemperature != null
                                   ? decimal(last!.bodyTemperature!)
                                   : '--',
