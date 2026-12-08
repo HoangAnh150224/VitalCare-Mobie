@@ -583,6 +583,27 @@ class VitalTrend {
 
 // ---- devices --------------------------------------------------------------
 
+/// One of the server's alert rules for a patient: a value [below] or above [threshold] of
+/// [metric] (HEART_RATE, SPO2, SKIN_TEMPERATURE, BODY_TEMPERATURE) raises an alert.
+class AlertThreshold {
+  const AlertThreshold(this.metric, this.below, this.threshold);
+
+  static AlertThreshold? fromJson(Json json) {
+    final threshold = json['threshold'];
+    final metric = _str(json['metric']);
+    return metric == null || threshold is! num
+        ? null
+        : AlertThreshold(metric, _str(json['operator']) == 'BELOW', threshold);
+  }
+
+  final String metric;
+  final bool below;
+  final num threshold;
+
+  bool breachedBy(num? value) =>
+      value != null && (below ? value < threshold : value > threshold);
+}
+
 class MyDevice {
   const MyDevice({
     required this.deviceId,
@@ -598,6 +619,8 @@ class MyDevice {
     this.lastSyncAt,
     this.pairedAt,
     this.pairedWithMe = false,
+    this.cycleMinutes = 10,
+    this.thresholds = const [],
   });
 
   factory MyDevice.fromJson(Json json) => MyDevice(
@@ -614,7 +637,20 @@ class MyDevice {
     lastSyncAt: _instant(json['lastSyncAt']),
     pairedAt: _instant(json['pairedAt']),
     pairedWithMe: _bool(json['pairedWithMe']),
+    cycleMinutes: _int(json['cycleMinutes']) ?? 10,
+    thresholds: [
+      for (final rule
+          in json['thresholds'] is List ? json['thresholds'] as List : const [])
+        if (rule is Json) ?AlertThreshold.fromJson(rule),
+    ],
   );
+
+  /// The alert rules the server holds this patient's readings against.
+  final List<AlertThreshold> thresholds;
+
+  /// Minutes between two kept readings, set by the doctor on the monitoring order: the app
+  /// syncs the band this often and keeps one averaged reading per cycle.
+  final int cycleMinutes;
 
   final int deviceId;
   final String deviceCode;

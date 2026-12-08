@@ -52,6 +52,9 @@ class BandLink {
   final _subscriptions = <StreamSubscription<Object?>>[];
   bool _syncing = false;
 
+  /// True while a sync is running; another one would be refused.
+  bool get syncing => _syncing;
+
   // In a browser the band is reached over Web Bluetooth (Chrome and Edge, on https or localhost).
   static bool get supported => kIsWeb || Platform.isAndroid || Platform.isIOS;
 
@@ -196,8 +199,13 @@ class BandLink {
   /// Brings up the band's stored segments one by one: each is checked
   /// (size + CRC-32), uploaded with [upload] in batches of 500, and only then
   /// acknowledged so the band may delete it. A bad segment is aborted and
-  /// asked for again once; a failed upload aborts and rethrows.
-  Future<BandSyncSummary> sync(BandUpload upload) async {
+  /// asked for again once; a failed upload aborts and rethrows. What is
+  /// uploaded is one averaged reading per [cycleMinutes] ([aggregateRecords]).
+  Future<BandSyncSummary> sync(
+    BandUpload upload, {
+    int cycleMinutes = 10,
+    List<AlertThreshold> rules = const [],
+  }) async {
     if (_syncing) throw const BandException('Đang đồng bộ dữ liệu.');
     _syncing = true;
     final summary = BandSyncSummary();
@@ -243,7 +251,12 @@ class BandLink {
         }
 
         final records = parseBandCsv(utf8.decode(bytes, allowMalformed: true));
-        final readings = [for (final r in records) ?r.toReading(deviceCode)];
+        final readings = aggregateRecords(
+          records,
+          cycleMinutes,
+          deviceCode,
+          rules: rules,
+        );
         if (pendingBytes != null) {
           pendingBytes = pendingBytes > bytes.length
               ? pendingBytes - bytes.length

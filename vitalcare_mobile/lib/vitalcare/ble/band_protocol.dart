@@ -212,6 +212,23 @@ class BandRecord {
   bool get bodyTemperatureValid =>
       flags & BandFlag.tempUnstable == 0 && body != null;
 
+  /// Worth an alert: outside the thresholds the live watch uses, or breaking one of the
+  /// server's [rules] for the patient. Such a row is kept as it is, never averaged away, so the
+  /// server raises for it exactly what it raised when every row was uploaded.
+  bool abnormal([List<AlertThreshold> rules = const []]) =>
+      (confidence >= LiveAlertDetector.minConfidence &&
+          ((spo2Valid && spo2! < LiveAlertDetector.spo2Below) ||
+              (heartRateValid && hr! > LiveAlertDetector.heartRateAbove))) ||
+      rules.any(
+        (rule) => rule.breachedBy(switch (rule.metric) {
+          'HEART_RATE' => heartRateValid ? hr : null,
+          'SPO2' => spo2Valid ? spo2 : null,
+          'SKIN_TEMPERATURE' => skinTemperatureValid ? skin : null,
+          'BODY_TEMPERATURE' => body,
+          _ => null,
+        }),
+      );
+
   /// The reading to upload, or null when the record cannot be placed in time
   /// or holds no valid value.
   DeviceReading? toReading(String deviceCode) {
@@ -271,6 +288,79 @@ List<BandRecord> parseBandCsv(String csv) {
     );
   }
   return records;
+}
+
+/// What is uploaded for the band's 10-second [rows]: one averaged reading per cycle of
+/// [cycleMinutes], each measure averaged over the rows where it is valid, and every row that is
+/// [BandRecord.abnormal] by the patient's [rules] as it is. Rows without a valid time or any
+/// value are dropped, as [BandRecord.toReading] drops them.
+///
+/// A cycle starts at the first row and runs [cycleMinutes] from there, not from the clock: the
+/// app syncs once a cycle, so what one sync brings up is one cycle and gives one reading.
+// ponytail: no state between calls, so a backlog cut by a segment's end gives one short cycle
+// there; carry the open cycle over to the next segment if that ever matters.
+List<DeviceReading> aggregateRecords(
+  List<BandRecord> rows,
+  int cycleMinutes,
+  String deviceCode, {
+  List<AlertThreshold> rules = const [],
+}) {
+  // One row of slack: two syncs a cycle apart are never exactly a cycle apart.
+  final seconds = (cycleMinutes < 1 ? 1 : cycleMinutes) * 60 + 10;
+  final readings = <DeviceReading>[];
+  final cycles = <List<BandRecord>>[];
+  final ordered = [
+    for (final row in rows)
+      if (row.timeValid) row,
+  ]..sort((a, b) => a.ts.compareTo(b.ts));
+  for (final row in ordered) {
+    if (row.abnormal(rules)) {
+      final reading = row.toReading(deviceCode);
+      if (reading != null) readings.add(reading);
+    } else if (cycles.isEmpty || row.ts - cycles.last.first.ts >= seconds) {
+      cycles.add([row]);
+    } else {
+      cycles.last.add(row);
+    }
+  }
+  double? mean(Iterable<num> values) =>
+      values.isEmpty ? null : values.reduce((a, b) => a + b) / values.length;
+  double? rounded(double? value, int scale) =>
+      value == null ? null : (value * scale).round() / scale;
+  for (final cycle in cycles) {
+    final heartRate = mean([
+      for (final r in cycle)
+        if (r.heartRateValid) r.hr!,
+    ]);
+    final spo2 = mean([
+      for (final r in cycle)
+        if (r.spo2Valid) r.spo2!,
+    ]);
+    final skin = mean([
+      for (final r in cycle)
+        if (r.skinTemperatureValid) r.skin!,
+    ]);
+    final body = mean([
+      for (final r in cycle)
+        if (r.body != null) r.body!,
+    ]);
+    if (heartRate == null && spo2 == null && skin == null && body == null) {
+      continue;
+    }
+    // The last row of the cycle names and dates the reading: a resend gives the same id.
+    final ts = cycle.last.ts;
+    readings.add(
+      DeviceReading(
+        clientRecordId: '$deviceCode-$ts',
+        measuredAt: DateTime.fromMillisecondsSinceEpoch(ts * 1000, isUtc: true),
+        heartRate: heartRate?.round(),
+        spo2: rounded(spo2, 10),
+        skinTemperature: rounded(skin, 100),
+        bodyTemperature: rounded(body, 100),
+      ),
+    );
+  }
+  return readings;
 }
 
 /// The thresholds the app holds live samples against, and when an abnormal

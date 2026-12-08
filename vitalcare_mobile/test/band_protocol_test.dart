@@ -264,4 +264,161 @@ void main() {
       );
     },
   );
+
+  group('aggregateRecords', () {
+    const start = 1761559200;
+    // Row i ends 10 s after row i - 1; the first one at [start].
+    BandRecord row(
+      int i, {
+      int hr = 70,
+      int spo2 = 97,
+      int conf = 95,
+      int flags = 0,
+      double skin = 33.0,
+    }) => BandRecord(
+      ts: start + i * 10,
+      skin: skin,
+      body: 36.5,
+      hr: hr,
+      spo2: spo2,
+      confidence: conf,
+      flags: flags,
+    );
+
+    test(
+      'a cycle of rows becomes one reading, averaged, named after its last row',
+      () {
+        final rows = [
+          for (var i = 0; i < 60; i++) row(i, hr: i.isEven ? 70 : 80),
+        ];
+        final readings = aggregateRecords(rows, 10, 'VITALCARE-AB12');
+        expect(readings, hasLength(1));
+        expect(readings.single.heartRate, 75);
+        expect(readings.single.spo2, 97);
+        expect(readings.single.skinTemperature, 33.0);
+        expect(readings.single.bodyTemperature, 36.5);
+        expect(readings.single.clientRecordId, 'VITALCARE-AB12-${start + 590}');
+        expect(
+          readings.single.measuredAt,
+          DateTime.fromMillisecondsSinceEpoch(
+            (start + 590) * 1000,
+            isUtc: true,
+          ),
+        );
+        // The same rows again give the same id: the server takes a resend as a duplicate.
+        expect(
+          aggregateRecords(
+            rows.reversed.toList(),
+            10,
+            'VITALCARE-AB12',
+          ).single.clientRecordId,
+          readings.single.clientRecordId,
+        );
+      },
+    );
+
+    test(
+      'a cycle runs from the first row, not from the clock: one sync, one reading',
+      () {
+        // 61 rows: a sync a second late brings one row more than the cycle holds.
+        expect(
+          aggregateRecords([for (var i = 0; i < 61; i++) row(i)], 10, 'B'),
+          hasLength(1),
+        );
+        // A backlog of 20 minutes: two cycles.
+        expect(
+          aggregateRecords([for (var i = 0; i < 120; i++) row(i)], 10, 'B'),
+          hasLength(2),
+        );
+        expect(
+          aggregateRecords([for (var i = 0; i < 120; i++) row(i)], 30, 'B'),
+          hasLength(1),
+        );
+        expect(
+          aggregateRecords([for (var i = 0; i < 6; i++) row(i)], 1, 'B'),
+          hasLength(1),
+        );
+        expect(
+          aggregateRecords([for (var i = 0; i < 14; i++) row(i)], 1, 'B'),
+          hasLength(2),
+        );
+      },
+    );
+
+    test('an abnormal row is sent as it is and stays out of the average', () {
+      final rows = [row(0), row(1, spo2: 85, hr: 130), row(2)];
+      final readings = aggregateRecords(rows, 10, 'B');
+      expect(readings, hasLength(2));
+      final abnormal = readings.firstWhere((r) => r.spo2 == 85);
+      expect(abnormal.heartRate, 130);
+      expect(abnormal.clientRecordId, 'B-${start + 10}');
+      final average = readings.firstWhere((r) => r.spo2 != 85);
+      expect(average.spo2, 97);
+      expect(average.heartRate, 70);
+    });
+
+    test(
+      'a row breaking one of the server rules is kept, whatever the app thresholds say',
+      () {
+        const rules = [
+          AlertThreshold('HEART_RATE', true, 50),
+          AlertThreshold('SPO2', true, 94),
+          AlertThreshold('SKIN_TEMPERATURE', false, 37.5),
+        ];
+        final rows = [
+          row(0),
+          row(
+            1,
+            hr: 45,
+          ), // slow heart: not abnormal to the app, a rule to the server
+          row(2, spo2: 92, conf: 40), // the server does not weigh confidence
+          row(3, skin: 38.0),
+          row(4, hr: 45, flags: BandFlag.bioInvalid), // not a heart rate at all
+          row(5),
+        ];
+        // Without the rules everything is averaged away: that is what must not happen.
+        expect(aggregateRecords(rows, 10, 'B'), hasLength(1));
+        final readings = aggregateRecords(rows, 10, 'B', rules: rules);
+        expect(readings, hasLength(4));
+        expect(readings.where((r) => r.heartRate == 45), hasLength(1));
+        expect(readings.where((r) => r.spo2 == 92), hasLength(1));
+        expect(readings.where((r) => r.skinTemperature == 38.0), hasLength(1));
+        final average = readings.firstWhere(
+          (r) => r.clientRecordId == 'B-${start + 50}',
+        );
+        expect(average.heartRate, 70);
+        expect(average.spo2, 97);
+      },
+    );
+
+    test(
+      'a low-confidence low value is not abnormal to the app alone: it is averaged',
+      () {
+        final readings = aggregateRecords(
+          [row(0), row(1, spo2: 85, conf: 40)],
+          10,
+          'B',
+        );
+        expect(readings.single.spo2, 91);
+      },
+    );
+
+    test('a measure is averaged only over the rows where it is valid', () {
+      final rows = [
+        row(0, hr: 60),
+        row(1, hr: 200, flags: BandFlag.bioInvalid),
+      ];
+      final reading = aggregateRecords(rows, 10, 'B').single;
+      expect(reading.heartRate, 60);
+      expect(reading.spo2, 97);
+    });
+
+    test('rows without a valid time or any value are dropped', () {
+      final rows = [
+        row(0, flags: BandFlag.timeInvalid),
+        const BandRecord(ts: start + 10),
+      ];
+      expect(aggregateRecords(rows, 10, 'B'), isEmpty);
+    });
+  });
 }
