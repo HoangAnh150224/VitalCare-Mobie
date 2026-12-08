@@ -18,7 +18,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _phone = TextEditingController();
   final _password = TextEditingController();
   bool _showPassword = false;
-  bool _rememberLogin = false;
+  bool _rememberLogin = true;
   bool _busy = false;
   Map<String, String> _serverErrors = const {};
 

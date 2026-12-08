@@ -164,9 +164,10 @@ void main() {
         isFalse,
       );
       await tester.ensureVisible(find.byType(Checkbox));
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
       await tester.tap(find.byType(Checkbox));
       await tester.pump();
-      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
       await tester.ensureVisible(find.byType(FilledButton));
       await tester.tap(find.byType(FilledButton));
       await tester.pumpAndSettle();
