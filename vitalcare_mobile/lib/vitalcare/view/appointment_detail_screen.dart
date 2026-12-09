@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
 import 'common.dart';
@@ -25,7 +24,7 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
   AppointmentQueue? _queue;
   VisitResult? _result;
   String? _clinicPhone;
-  ({int id, bool paid, bool online})? _bill;
+  ({int id, bool paid})? _bill;
   bool _onlineOnly = false;
 
   /// UC-01 step 4: chose to pay at the desk on the day (the fee stays unpaid); kept on the visit.
@@ -92,28 +91,6 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
 
   void _notice(String message) => showNotice(context, message);
 
-  /// VNPay in the browser; back in the app, "Tải lại" shows whether it went through.
-  Future<void> _payOnline() async {
-    final bill = _bill;
-    if (bill == null) return;
-    setState(() => _busy = true);
-    try {
-      final url = await Api.instance.appointments.vnpayUrl(bill.id);
-      final opened = await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!opened && mounted) {
-        _notice('Không mở được trang thanh toán. Vui lòng thử lại.');
-      }
-    } catch (e) {
-      // A refused or failed payment can be tried again, or paid at the desk (UC-01 A2).
-      if (mounted) showError(context, e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   /// Asks first, then keeps the choice on the visit; online again needs no asking.
   Future<void> _choosePayAtDesk(bool atDesk) async {
     if (atDesk) {
@@ -178,19 +155,6 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
           style: const TextStyle(fontSize: 13, height: 1.5, color: _muted),
         ),
         const SizedBox(height: 10),
-        if (bill.online && (!_payAtDesk || !deskAllowed))
-          FilledButton.icon(
-            onPressed: _busy ? null : _payOnline,
-            style: FilledButton.styleFrom(
-              backgroundColor: _primary,
-              minimumSize: const Size.fromHeight(54),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-            icon: const Icon(Icons.credit_card_rounded, size: 20),
-            label: const Text('Thanh toán online (VNPay)'),
-          ),
         if (deskAllowed && !_payAtDesk) ...[
           const SizedBox(height: 10),
           OutlinedButton.icon(
@@ -200,11 +164,6 @@ class _AppointmentDetailScreenState extends State<AppointmentDetailScreen> {
             label: const Text('Trả tại quầy'),
           ),
         ],
-        if (deskAllowed && _payAtDesk && bill.online)
-          TextButton(
-            onPressed: _busy ? null : () => _choosePayAtDesk(false),
-            child: const Text('Đổi sang thanh toán online'),
-          ),
         TextButton(
           onPressed: _busy
               ? null

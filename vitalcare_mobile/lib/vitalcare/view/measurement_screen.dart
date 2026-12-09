@@ -68,7 +68,11 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     if (device == null || _busy) return;
     setState(() => _busy = true);
     try {
-      await BandWatch.connect(device.deviceCode);
+      await BandWatch.connect(
+        device.deviceCode,
+        cycleMinutes: device.cycleMinutes,
+        thresholds: device.thresholds,
+      );
       final paired = device.pairedWithMe
           ? device
           : await Api.instance.devices.pair(device.deviceCode);
@@ -149,9 +153,10 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     final alert = BandWatch.alert.value;
     if (alert != null) return alert;
     final pending = _link!.status.value?.pendingSegments ?? 0;
+    final every = 'Tự đồng bộ mỗi ${BandWatch.cycleMinutes} phút.';
     return pending > 0
-        ? 'Bạn đã sẵn sàng đo. Thiết bị còn $pending phần dữ liệu chưa đồng bộ.'
-        : 'Bạn đã sẵn sàng đo.';
+        ? 'Bạn đã sẵn sàng đo. Thiết bị còn $pending phần dữ liệu chưa đồng bộ. $every'
+        : 'Bạn đã sẵn sàng đo. $every';
   }
 
   int? get _battery => _connected
@@ -480,7 +485,7 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
                           ),
                           const SizedBox(width: 10),
                           _metric(
-                            'Nhiệt độ cơ thể',
+                            'Nhiệt độ',
                             Icons.thermostat_rounded,
                             const Color(0xFF8A5A12),
                           ),

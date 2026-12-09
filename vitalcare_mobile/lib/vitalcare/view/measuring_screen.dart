@@ -2,22 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../api/api.dart';
 import '../ble/band_link.dart';
 import '../ble/band_protocol.dart';
+import '../ble/band_watch.dart';
 import 'common.dart';
 import 'measurement_result_screen.dart';
-
-/// Uploads what the band stored to the patient's record, then lets the band
-/// delete it.
-Future<BandSyncSummary> syncBand(BandLink link, String deviceCode) => link.sync(
-  (readings, pendingRecords) => Api.instance.devices.uploadReadings(
-    deviceCode,
-    readings,
-    pendingOnDevice: pendingRecords,
-    battery: link.status.value?.battery,
-  ),
-);
 
 /// Shows the band's live readings until [_target] samples have a valid
 /// heart rate, then syncs and opens the result.
@@ -373,7 +362,7 @@ class _MeasuringScreenState extends State<MeasuringScreen> {
                               series: _heartRates,
                             ),
                             _metric(
-                              'Nhiệt độ cơ thể (ước tính)',
+                              'Nhiệt độ',
                               last?.bodyTemperature != null
                                   ? decimal(last!.bodyTemperature!)
                                   : '--',

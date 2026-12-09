@@ -392,7 +392,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         _metric(
                           latest?.bodyTemperature != null
-                              ? 'Nhiệt độ cơ thể'
+                              ? 'Nhiệt độ'
                               : 'Nhiệt độ da',
                           latest?.bodyTemperature != null
                               ? decimal(latest!.bodyTemperature!)

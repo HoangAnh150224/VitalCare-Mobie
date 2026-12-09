@@ -119,8 +119,8 @@ class AppointmentService {
           .toList();
 
   /// The visit's examination bill as the portal shows it: its id, whether it
-  /// is paid, and whether it can be paid online (VNPay). Null when it has none.
-  Future<({int id, bool paid, bool online})?> examBill(
+  /// is paid. Null when it has none.
+  Future<({int id, bool paid})?> examBill(
     int appointmentId,
   ) async {
     for (final own in jsonList(
@@ -133,7 +133,6 @@ class AppointmentService {
       return (
         id: (invoice['id'] as num).toInt(),
         paid: invoice['status'] == 'paid',
-        online: own['onlinePayment'] == true,
       );
     }
     return null;
@@ -145,11 +144,6 @@ class AppointmentService {
         await _client.get('/my_appointments/payment-rules'),
       )['onlinePaymentRequired'] ==
       true;
-
-  /// Where to pay [invoiceId] with VNPay; the API sends the browser back to the portal.
-  Future<String> vnpayUrl(int invoiceId) async =>
-      _json(await _client.post('/my_invoices/$invoiceId/vnpay'))['url']
-          as String;
 
   static Json _json(Object? body) =>
       body is Map ? body.cast<String, dynamic>() : const {};

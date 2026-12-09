@@ -203,7 +203,7 @@ class MeasurementResultScreen extends StatelessWidget {
                             if (bodyTemperature != null ||
                                 skinTemperature == null)
                               _metric(
-                                'Nhiệt độ cơ thể (ước tính)',
+                                'Nhiệt độ',
                                 bodyTemperature == null
                                     ? '--'
                                     : decimal(bodyTemperature!),

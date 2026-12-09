@@ -348,6 +348,10 @@ class _ChatScreenState extends State<ChatScreen> {
                       const SizedBox(height: 8),
                     ],
                     TextField(
+                      // Keyed: the keyboard coming up makes the composer compact, which drops the widgets
+                      // around the field. Without a key Flutter cannot tell it is the same field, builds a
+                      // new one without focus, the keyboard closes, and nothing can be typed on a phone.
+                      key: const ValueKey('composer'),
                       controller: _text,
                       onChanged: (_) => setState(() {}),
                       minLines: 1,
