@@ -19,7 +19,8 @@ abstract final class BandFlag {
   static const bioInvalid = 0x04;
   static const loose = 0x08;
 
-  /// Stored records only: the band was in a CRITICAL alarm (its NEWS2-based score) during the window.
+  /// The band is in a CRITICAL alarm (its NEWS2-based score, confirmed over time); in a stored
+  /// record, it was at some point of the window. The one alert rule the app follows.
   static const alert = 0x10;
   static const spo2Invalid = 0x20;
   static const tempUnstable = 0x40;
@@ -106,6 +107,9 @@ class BandStatus {
   final int version;
   final int flags;
 
+  /// The band's body temperature offset was calibrated, not the default.
+  bool get temperatureCalibrated => flags & tempCalibrated != 0;
+
   /// Percent; null when the band cannot read it.
   final int? battery;
   final int epochUtc;
@@ -144,6 +148,37 @@ abstract final class BandCommand {
           .asUint8List();
 
   static Uint8List syncAbort() => Uint8List.fromList([0x04]);
+
+  /// Calibrates the body temperature to an oral thermometer's [celsius]; the band refuses it
+  /// until the reading has settled. (0x05 CLEAR_LOG is for debugging only and stays out.)
+  static Uint8List calibrateTemp(double celsius) =>
+      (ByteData(3)
+            ..setUint8(0, 0x07)
+            ..setInt16(1, (celsius * 100).round(), Endian.little))
+          .buffer
+          .asUint8List();
+}
+
+/// Why [reference] (an oral thermometer's °C) cannot calibrate the band as [last] reads, in
+/// Vietnamese; null when it can. Mirrors the band's own refusals (not settled, offset off
+/// 0–8 °C from the skin), which it does not report back.
+String? calibrationProblem(LiveSample? last, double? reference) {
+  if (reference == null || reference < 34 || reference > 42) {
+    return 'Nhập nhiệt độ đo bằng nhiệt kế, từ 34 đến 42 °C.';
+  }
+  if (last == null || !last.hasFinger) {
+    return 'Chưa nhận được số đo từ thiết bị. Hãy đeo thiết bị sát cổ tay rồi thử lại.';
+  }
+  if (!last.bodyTemperatureValid || !last.skinTemperatureValid) {
+    return 'Thiết bị chưa ổn định nhiệt nên chưa hiệu chuẩn được. '
+        'Hãy đeo sát cổ tay ít nhất 15 phút rồi thử lại.';
+  }
+  final offset = reference - last.skinTemperature!;
+  if (offset < 0 || offset > 8) {
+    return 'Nhiệt độ ${reference.toStringAsFixed(1)} °C chênh quá xa nhiệt độ da '
+        '(${last.skinTemperature!.toStringAsFixed(1)} °C). Hãy kiểm tra lại số trên nhiệt kế.';
+  }
+  return null;
 }
 
 /// One notification of `sync`: a 5-byte header and its payload.
@@ -186,6 +221,46 @@ int crc32(List<int> data, [int prev = 0]) {
   return c ^ 0xFFFFFFFF;
 }
 
+/// The band's [BandFlag.alert] as the server takes a device's verdict, for a live sample and a
+/// stored record alike: CRITICAL on each valid measure outside NEWS2's normal band, with that
+/// band's edge. When the values are back inside it (a stored window's averages), the first valid
+/// measure is named without a threshold (the server says "bất thường"). No flag, no alert: the
+/// band alone decides CRITICAL, so the app never says otherwise; WARNING is left to the server.
+List<Json> deviceAlerts(
+  int flags, {
+  int? spo2,
+  int? heartRate,
+  double? bodyTemperature,
+}) {
+  if (flags & BandFlag.alert == 0) return const [];
+  Json critical(String metric, [String? operator, num? threshold]) => {
+    'metric': metric,
+    'severity': 'CRITICAL',
+    'operator': ?operator,
+    'threshold': ?threshold,
+  };
+  final named = [
+    if (spo2 != null && spo2 < 96) critical('SPO2', 'BELOW', 96),
+    if (heartRate != null && heartRate > 90)
+      critical('HEART_RATE', 'ABOVE', 90),
+    if (heartRate != null && heartRate < 51)
+      critical('HEART_RATE', 'BELOW', 51),
+    if (bodyTemperature != null && bodyTemperature > 38)
+      critical('BODY_TEMPERATURE', 'ABOVE', 38),
+    if (bodyTemperature != null && bodyTemperature < 36.1)
+      critical('BODY_TEMPERATURE', 'BELOW', 36.1),
+  ];
+  if (named.isNotEmpty) return named;
+  final metric = spo2 != null
+      ? 'SPO2'
+      : heartRate != null
+      ? 'HEART_RATE'
+      : bodyTemperature != null
+      ? 'BODY_TEMPERATURE'
+      : null;
+  return metric == null ? const [] : [critical(metric)];
+}
+
 /// One 10-second average the band stored. Values are null when absent (0).
 class BandRecord {
   const BandRecord({
@@ -215,14 +290,11 @@ class BandRecord {
   bool get bodyTemperatureValid =>
       flags & BandFlag.tempUnstable == 0 && body != null;
 
-  /// Worth an alert: outside the thresholds the live watch uses, or breaking one of the
-  /// server's [rules] for the patient. Such a row is kept as it is, never averaged away, so the
-  /// server raises for it exactly what it raised when every row was uploaded.
+  /// Worth an alert: the band flagged it, or it breaks one of the server's [rules] for the
+  /// patient. Such a row is kept as it is, never averaged away, so the server raises for it
+  /// exactly what it raised when every row was uploaded.
   bool abnormal([List<AlertThreshold> rules = const []]) =>
       bandAlerts.isNotEmpty ||
-      (confidence >= LiveAlertDetector.minConfidence &&
-          ((spo2Valid && spo2! < LiveAlertDetector.spo2Below) ||
-              (heartRateValid && hr! > LiveAlertDetector.heartRateAbove))) ||
       rules.any(
         (rule) => rule.breachedBy(switch (rule.metric) {
           'HEART_RATE' => heartRateValid ? hr : null,
@@ -233,36 +305,12 @@ class BandRecord {
         }),
       );
 
-  /// The band's [BandFlag.alert] as the server takes a device's verdict: CRITICAL on each measure
-  /// outside NEWS2's normal band, with that band's edge. When the window's averages are back inside
-  /// it, the first measure there is is named without a threshold (the server says "bất thường").
-  List<Json> get bandAlerts {
-    if (flags & BandFlag.alert == 0) return const [];
-    Json critical(String metric, [String? operator, num? threshold]) => {
-      'metric': metric,
-      'severity': 'CRITICAL',
-      'operator': ?operator,
-      'threshold': ?threshold,
-    };
-    final named = [
-      if (spo2Valid && spo2! < 96) critical('SPO2', 'BELOW', 96),
-      if (heartRateValid && hr! > 90) critical('HEART_RATE', 'ABOVE', 90),
-      if (heartRateValid && hr! < 51) critical('HEART_RATE', 'BELOW', 51),
-      if (bodyTemperatureValid && body! > 38)
-        critical('BODY_TEMPERATURE', 'ABOVE', 38),
-      if (bodyTemperatureValid && body! < 36.1)
-        critical('BODY_TEMPERATURE', 'BELOW', 36.1),
-    ];
-    if (named.isNotEmpty) return named;
-    final metric = spo2Valid
-        ? 'SPO2'
-        : heartRateValid
-        ? 'HEART_RATE'
-        : bodyTemperatureValid
-        ? 'BODY_TEMPERATURE'
-        : null;
-    return metric == null ? const [] : [critical(metric)];
-  }
+  List<Json> get bandAlerts => deviceAlerts(
+    flags,
+    spo2: spo2Valid ? spo2 : null,
+    heartRate: heartRateValid ? hr : null,
+    bodyTemperature: bodyTemperatureValid ? body : null,
+  );
 
   /// The reading to upload, or null when the record cannot be placed in time
   /// or holds no valid value.
@@ -399,56 +447,33 @@ List<DeviceReading> aggregateRecords(
   return readings;
 }
 
-/// The thresholds the app holds live samples against, and when an abnormal
-/// one is worth sending up at once: after [hold] abnormal samples in a row
-/// (a second each), then every [repeat] for as long as it stays abnormal.
-// ponytail: fixed thresholds, SpO2 and heart rate only; per-patient thresholds from the server
-// and body temperature (the two firmwares disagree on those bytes) are the upgrade.
+/// When a live sample the band flagged [BandFlag.alert] is sent up at once: at the first one (the
+/// band has already confirmed it), then every [repeat] for as long as the flag stays.
 class LiveAlertDetector {
-  static const hold = 5;
   static const repeat = Duration(seconds: 5);
-  static const minConfidence = 80;
-  static const spo2Below = 90;
-  static const heartRateAbove = 120;
 
-  int _streak = 0;
   DateTime? _sentAt;
 
-  /// True while the last sample was abnormal.
-  bool get abnormal => _streak > 0;
+  /// True while the last sample was flagged.
+  bool abnormal = false;
 
-  static List<Json> alertsOf(LiveSample s) => [
-    if (s.confidence >= minConfidence && s.spo2Valid && s.spo2 < spo2Below)
-      {
-        'metric': 'SPO2',
-        'severity': 'CRITICAL',
-        'operator': 'BELOW',
-        'threshold': spo2Below,
-      },
-    if (s.confidence >= minConfidence &&
-        s.heartRateValid &&
-        s.heartRate > heartRateAbove)
-      {
-        'metric': 'HEART_RATE',
-        'severity': 'WARNING',
-        'operator': 'ABOVE',
-        'threshold': heartRateAbove,
-      },
-  ];
+  static List<Json> alertsOf(LiveSample s) => deviceAlerts(
+    s.flags,
+    spo2: s.spo2Valid ? s.spo2 : null,
+    heartRate: s.heartRateValid ? s.heartRate : null,
+    bodyTemperature: s.bodyTemperatureValid ? s.bodyTemperature : null,
+  );
 
   /// The reading to send for [sample], or null when there is nothing to send now.
   DeviceReading? check(LiveSample sample, String deviceCode, DateTime now) {
     final alerts = alertsOf(sample);
-    if (alerts.isEmpty) {
-      _streak = 0;
+    abnormal = alerts.isNotEmpty;
+    if (!abnormal) {
       _sentAt = null;
       return null;
     }
-    _streak++;
     final sentAt = _sentAt;
-    if (_streak < hold || (sentAt != null && now.difference(sentAt) < repeat)) {
-      return null;
-    }
+    if (sentAt != null && now.difference(sentAt) < repeat) return null;
     _sentAt = now;
     return DeviceReading(
       clientRecordId: '$deviceCode-live-${now.millisecondsSinceEpoch ~/ 1000}',
@@ -458,15 +483,23 @@ class LiveAlertDetector {
       skinTemperature: sample.skinTemperatureValid
           ? sample.skinTemperature
           : null,
+      bodyTemperature: sample.bodyTemperatureValid
+          ? sample.bodyTemperature
+          : null,
       alerts: alerts,
     );
   }
 }
 
-/// "SpO₂ dưới 90%": an alert of [LiveAlertDetector] in words.
+/// "SpO₂ dưới 96%", or "SpO₂ bất thường" when the band gave no threshold: an alert in words.
 String alertText(Json alert) {
-  final spo2 = alert['metric'] == 'SPO2';
-  return '${spo2 ? 'SpO₂' : 'Nhịp tim'} '
-      '${alert['operator'] == 'BELOW' ? 'dưới' : 'trên'} '
-      '${alert['threshold']}${spo2 ? '%' : ' lần/phút'}';
+  final (name, unit) = switch (alert['metric']) {
+    'SPO2' => ('SpO₂', '%'),
+    'HEART_RATE' => ('Nhịp tim', ' lần/phút'),
+    _ => ('Thân nhiệt', '°C'),
+  };
+  final threshold = alert['threshold'];
+  return threshold == null
+      ? '$name bất thường'
+      : '$name ${alert['operator'] == 'BELOW' ? 'dưới' : 'trên'} $threshold$unit';
 }

@@ -213,47 +213,60 @@ void main() {
     );
   });
   test(
-    'an abnormal live reading goes up after 5 in a row, then every 5 seconds',
+    'a live sample goes up when the band flags ALERT, at once, then every 5 seconds; never by the app alone',
     () {
-      LiveSample sample(int spo2, int hr) => LiveSample.fromBytes([
-        0, 0, 0, 0, 0x44, 0x0e, hr, 0, spo2, 99, 3, 0, 1, 0, 0, 0x80, //
+      LiveSample sample(int spo2, int hr, int flags) => LiveSample.fromBytes([
+        0, 0, 0, 0, 0x44, 0x0e, hr, 0, spo2, 99, 3, flags, 1, 0, 0, 0x80, //
       ]);
       final detector = LiveAlertDetector();
       final t0 = DateTime.utc(2026, 11, 18);
-      DeviceReading? at(int second, int spo2, [int hr = 70]) => detector.check(
-        sample(spo2, hr),
+      DeviceReading? at(
+        int second,
+        int spo2, {
+        int hr = 70,
+        int flags = 0x10,
+      }) => detector.check(
+        sample(spo2, hr, flags),
         'VC-1',
         t0.add(Duration(seconds: second)),
       );
 
-      for (var i = 0; i < 4; i++) {
-        expect(at(i, 85), isNull);
+      // The same low numbers without the band's flag: the band is not CRITICAL, nor is the app.
+      for (var i = 0; i < 10; i++) {
+        expect(at(i, 85, hr: 135, flags: 0), isNull);
       }
-      final sent = at(4, 85, 128)!;
+      expect(detector.abnormal, isFalse);
+
+      final sent = at(10, 85, hr: 135)!;
       expect(sent.spo2, 85);
       expect(sent.toJson()['alerts'], [
         {
           'metric': 'SPO2',
           'severity': 'CRITICAL',
           'operator': 'BELOW',
-          'threshold': 90,
+          'threshold': 96,
         },
         {
           'metric': 'HEART_RATE',
-          'severity': 'WARNING',
+          'severity': 'CRITICAL',
           'operator': 'ABOVE',
-          'threshold': 120,
+          'threshold': 90,
         },
       ]);
-      expect(at(7, 85), isNull, reason: 'not again within 5 seconds');
-      expect(at(9, 85), isNotNull);
-      expect(at(65, 97), isNull);
+      expect(sent.alerts.map(alertText), [
+        'SpO₂ dưới 96%',
+        'Nhịp tim trên 90 lần/phút',
+      ]);
+      expect(at(13, 85), isNull, reason: 'not again within 5 seconds');
+      expect(at(15, 85), isNotNull);
+      expect(at(16, 97, flags: 0), isNull);
       expect(detector.abnormal, isFalse);
-      expect(
-        at(66, 85),
-        isNull,
-        reason: 'a new episode waits for 5 in a row again',
-      );
+      // Flagged with values back in the normal band: still CRITICAL, worded without a threshold.
+      final latched = at(17, 97)!;
+      expect(latched.alerts, [
+        {'metric': 'SPO2', 'severity': 'CRITICAL'},
+      ]);
+      expect(alertText(latched.alerts.single), 'SpO₂ bất thường');
       // A normal reading carries no alerts key at all.
       expect(
         DeviceReading(
@@ -262,6 +275,38 @@ void main() {
         ).toJson().containsKey('alerts'),
         isFalse,
       );
+    },
+  );
+
+  test('calibrateTemp encodes 0x07 and the reference x100, little-endian', () {
+    expect(toHex(BandCommand.calibrateTemp(36.40)), '07380e');
+    expect(toHex(BandCommand.calibrateTemp(37.05)), '07790e');
+    expect(BandCommand.calibrateTemp(36.4), hasLength(3));
+  });
+
+  test('the status says calibrated by its 0x10 flag', () {
+    BandStatus status(int flags) =>
+        BandStatus.fromBytes([2, flags, 80, ...List.filled(16, 0)]);
+    expect(status(0x01 | 0x10).temperatureCalibrated, isTrue);
+    expect(status(0x01).temperatureCalibrated, isFalse);
+  });
+
+  test(
+    'calibration is refused before the band has settled or with an implausible reference',
+    () {
+      // skin 33.60 °C, body 35.80 °C, finger on; flags as given.
+      LiveSample sample(int flags) => LiveSample.fromBytes([
+        0, 0, 0, 0, 0x20, 0x0d, 70, 0, 98, 95, 3, flags, 1, 0, 0xfc, 0x0d, //
+      ]);
+      expect(calibrationProblem(sample(0x80), 36.4), isNull);
+      expect(
+        calibrationProblem(sample(0x80 | 0x40), 36.4),
+        contains('chưa ổn định nhiệt'),
+      );
+      expect(calibrationProblem(null, 36.4), contains('Chưa nhận được'));
+      expect(calibrationProblem(sample(0x80), null), contains('từ 34 đến 42'));
+      expect(calibrationProblem(sample(0x80), 45), contains('từ 34 đến 42'));
+      expect(calibrationProblem(sample(0x80), 41.9), contains('chênh quá xa'));
     },
   );
 
@@ -395,7 +440,7 @@ void main() {
     });
 
     test('an abnormal row is sent as it is and stays out of the average', () {
-      final rows = [row(0), row(1, spo2: 85, hr: 130), row(2)];
+      final rows = [row(0), row(1, spo2: 85, hr: 130, flags: 0x10), row(2)];
       final readings = aggregateRecords(rows, 10, 'B');
       expect(readings, hasLength(2));
       final abnormal = readings.firstWhere((r) => r.spo2 == 85);

@@ -6,6 +6,7 @@ import '../ble/band_watch.dart';
 import 'common.dart';
 import 'measurement_result_screen.dart';
 import 'measuring_screen.dart';
+import 'temperature_calibration_screen.dart';
 
 class MeasurementScreen extends StatefulWidget {
   const MeasurementScreen({super.key});
@@ -182,6 +183,16 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     );
   }
 
+  void _calibrateTemperature() {
+    final link = _link;
+    if (!_connected || link == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TemperatureCalibrationScreen(link: link),
+      ),
+    );
+  }
+
   ButtonStyle get _filled => FilledButton.styleFrom(
     backgroundColor: _primary,
     foregroundColor: Colors.white,
@@ -234,6 +245,16 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
         label: const Text(
           'Đồng bộ dữ liệu',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+      ),
+      const SizedBox(height: 4),
+      TextButton.icon(
+        onPressed: _busy ? null : _calibrateTemperature,
+        style: TextButton.styleFrom(foregroundColor: _primary),
+        icon: const Icon(Icons.thermostat_rounded, size: 20),
+        label: Text(
+          'Hiệu chuẩn nhiệt độ · '
+          '${_link!.status.value?.temperatureCalibrated ?? false ? 'Đã hiệu chuẩn' : 'Chưa hiệu chuẩn'}',
         ),
       ),
     ];

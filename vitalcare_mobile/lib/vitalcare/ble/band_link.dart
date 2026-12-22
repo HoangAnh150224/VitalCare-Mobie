@@ -301,6 +301,33 @@ class BandLink {
     }
   }
 
+  /// Calibrates the body temperature to an oral thermometer's [celsius]. The band answers only
+  /// with a fresh status, so its verdict is read there: true when it says calibrated.
+  // ponytail: a band calibrated before keeps saying so after refusing a new reference;
+  // [calibrationProblem], checked first, is what catches that case.
+  Future<bool> calibrateTemperature(double celsius) async {
+    final answered = Completer<void>();
+    void done() {
+      if (!answered.isCompleted) answered.complete();
+    }
+
+    status.addListener(done);
+    try {
+      await _control.write(BandCommand.calibrateTemp(celsius));
+      await answered.future.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    } catch (_) {
+      throw const BandException(
+        'Không gửi được lệnh tới thiết bị đo. Hãy để thiết bị gần điện thoại và thử lại.',
+      );
+    } finally {
+      status.removeListener(done);
+    }
+    return status.value?.temperatureCalibrated ?? false;
+  }
+
   Future<void> disconnect() async {
     for (final s in _subscriptions) {
       await s.cancel();
