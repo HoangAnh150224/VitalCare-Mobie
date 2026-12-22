@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'vitalcare/api/api.dart';
+import 'vitalcare/ble/band_watch.dart';
 import 'vitalcare/view/login_screen.dart';
 import 'vitalcare/view/splash_screen.dart';
 
@@ -44,6 +45,7 @@ class _MyAppState extends State<MyApp> {
   }
 
   void _toLogin() {
+    BandWatch.stop();
     final navigator = navigatorKey.currentState;
     if (navigator == null) return;
     navigator.pushAndRemoveUntil(

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../api/api.dart';
+import '../ble/band_watch.dart';
 import 'common.dart';
 import 'first_aid_screen.dart';
 import 'health_sharing_screen.dart';
@@ -165,6 +166,8 @@ class _ProfileViewState extends State<ProfileView> {
       ),
     );
     if (confirmed == true && context.mounted) {
+      // The next account must not inherit this one's band.
+      await BandWatch.stop();
       await Api.instance.auth.logout();
       if (!context.mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
@@ -527,6 +530,11 @@ class _DevicesSheetState extends State<_DevicesSheet> {
       final updated = device.pairedWithMe
           ? await service.unpair(device.deviceCode)
           : await service.pair(device.deviceCode);
+      if (!updated.pairedWithMe &&
+          BandWatch.link.value?.deviceCode ==
+              updated.deviceCode.toUpperCase()) {
+        await BandWatch.stop();
+      }
       if (!mounted) return;
       setState(
         () => _devices = [

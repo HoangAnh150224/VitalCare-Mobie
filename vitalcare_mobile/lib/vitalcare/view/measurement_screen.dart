@@ -60,7 +60,10 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     if (mounted) setState(() {});
   }
 
-  bool get _connected => _link?.connected.value == true;
+  /// Connected to this account's band, not one a previous account left behind.
+  bool get _connected =>
+      _link?.connected.value == true &&
+      _link?.deviceCode == _device?.deviceCode.toUpperCase();
 
   /// Finds the band over Bluetooth, then pairs this phone with it.
   Future<void> _connect() async {
@@ -108,11 +111,15 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     try {
       final devices = await Api.instance.devices.list();
       if (!mounted) return;
-      setState(
-        () => _device =
-            devices.where((d) => d.pairedWithMe).firstOrNull ??
-            devices.firstOrNull,
-      );
+      final device =
+          devices.where((d) => d.pairedWithMe).firstOrNull ??
+          devices.firstOrNull;
+      final held = BandWatch.link.value?.deviceCode;
+      if (held != null && held != device?.deviceCode.toUpperCase()) {
+        await BandWatch.stop();
+        if (!mounted) return;
+      }
+      setState(() => _device = device);
     } catch (e) {
       if (mounted) setState(() => _error = e);
     } finally {
@@ -166,7 +173,7 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
   void _startMeasurement() {
     final link = _link;
     final device = _device;
-    if (link == null || device == null) return;
+    if (!_connected || link == null || device == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) =>
