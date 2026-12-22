@@ -18,6 +18,9 @@ abstract final class BandFlag {
   static const tempInvalid = 0x02;
   static const bioInvalid = 0x04;
   static const loose = 0x08;
+
+  /// Stored records only: the band was in a CRITICAL alarm (its NEWS2-based score) during the window.
+  static const alert = 0x10;
   static const spo2Invalid = 0x20;
   static const tempUnstable = 0x40;
   static const tempUncalibrated = 0x80;
@@ -216,6 +219,7 @@ class BandRecord {
   /// server's [rules] for the patient. Such a row is kept as it is, never averaged away, so the
   /// server raises for it exactly what it raised when every row was uploaded.
   bool abnormal([List<AlertThreshold> rules = const []]) =>
+      bandAlerts.isNotEmpty ||
       (confidence >= LiveAlertDetector.minConfidence &&
           ((spo2Valid && spo2! < LiveAlertDetector.spo2Below) ||
               (heartRateValid && hr! > LiveAlertDetector.heartRateAbove))) ||
@@ -228,6 +232,37 @@ class BandRecord {
           _ => null,
         }),
       );
+
+  /// The band's [BandFlag.alert] as the server takes a device's verdict: CRITICAL on each measure
+  /// outside NEWS2's normal band, with that band's edge. When the window's averages are back inside
+  /// it, the first measure there is is named without a threshold (the server says "bất thường").
+  List<Json> get bandAlerts {
+    if (flags & BandFlag.alert == 0) return const [];
+    Json critical(String metric, [String? operator, num? threshold]) => {
+      'metric': metric,
+      'severity': 'CRITICAL',
+      'operator': ?operator,
+      'threshold': ?threshold,
+    };
+    final named = [
+      if (spo2Valid && spo2! < 96) critical('SPO2', 'BELOW', 96),
+      if (heartRateValid && hr! > 90) critical('HEART_RATE', 'ABOVE', 90),
+      if (heartRateValid && hr! < 51) critical('HEART_RATE', 'BELOW', 51),
+      if (bodyTemperatureValid && body! > 38)
+        critical('BODY_TEMPERATURE', 'ABOVE', 38),
+      if (bodyTemperatureValid && body! < 36.1)
+        critical('BODY_TEMPERATURE', 'BELOW', 36.1),
+    ];
+    if (named.isNotEmpty) return named;
+    final metric = spo2Valid
+        ? 'SPO2'
+        : heartRateValid
+        ? 'HEART_RATE'
+        : bodyTemperatureValid
+        ? 'BODY_TEMPERATURE'
+        : null;
+    return metric == null ? const [] : [critical(metric)];
+  }
 
   /// The reading to upload, or null when the record cannot be placed in time
   /// or holds no valid value.
@@ -242,6 +277,7 @@ class BandRecord {
       // Settled or still settling, calibrated or not: any body temperature the band gives is
       // sent, so a quick measurement still records one.
       bodyTemperature: body,
+      alerts: bandAlerts,
     );
     // ponytail: empty records (band off the wrist) are dropped, not sent as INVALID.
     return reading.heartRate == null &&

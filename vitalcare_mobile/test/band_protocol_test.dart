@@ -345,6 +345,55 @@ void main() {
       },
     );
 
+    test(
+      'a row the band flagged ALERT goes up as it is, with a CRITICAL alert dated when measured',
+      () {
+        final flagged = parseBandCsv(
+          '1761550000,3417,0,135,88,95,${0x10}',
+        ).single;
+        final reading = flagged.toReading('B')!;
+        expect(reading.clientRecordId, 'B-1761550000');
+        expect(reading.measuredAt, DateTime.utc(2025, 10, 27, 7, 26, 40));
+        expect(reading.toJson()['alerts'], [
+          {
+            'metric': 'SPO2',
+            'severity': 'CRITICAL',
+            'operator': 'BELOW',
+            'threshold': 96,
+          },
+          {
+            'metric': 'HEART_RATE',
+            'severity': 'CRITICAL',
+            'operator': 'ABOVE',
+            'threshold': 90,
+          },
+        ]);
+        // Averages back in the normal band: the measure is still named, without a threshold.
+        expect(
+          parseBandCsv('1761550000,3417,0,70,98,95,${0x10}').single.bandAlerts,
+          [
+            {'metric': 'SPO2', 'severity': 'CRITICAL'},
+          ],
+        );
+        final readings = aggregateRecords([row(0), flagged, row(2)], 10, 'B');
+        expect(readings.where((r) => r.alerts.isNotEmpty).single.spo2, 88);
+      },
+    );
+
+    test('a row without the ALERT flag carries no alert', () {
+      final plain = parseBandCsv('1761550000,3417,0,135,88,95,0').single;
+      expect(plain.bandAlerts, isEmpty);
+      expect(plain.toReading('B')!.toJson().containsKey('alerts'), isFalse);
+      expect(
+        aggregateRecords(
+          [row(0), row(1), row(2)],
+          10,
+          'B',
+        ).every((r) => r.alerts.isEmpty),
+        isTrue,
+      );
+    });
+
     test('an abnormal row is sent as it is and stays out of the average', () {
       final rows = [row(0), row(1, spo2: 85, hr: 130), row(2)];
       final readings = aggregateRecords(rows, 10, 'B');
