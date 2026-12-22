@@ -107,6 +107,22 @@ class BandStatus {
   final int version;
   final int flags;
 
+  /// The protocol this app reads; a band on another one would be read wrong.
+  static const supportedVersion = 2;
+
+  static const incompatibleMessage =
+      'Firmware thiết bị chưa tương thích với ứng dụng. '
+      'Liên hệ phòng khám để cập nhật thiết bị; số đo chưa được ghi hay gửi.';
+
+  static const overflowMessage =
+      'Bộ nhớ thiết bị đã đầy, dữ liệu cũ nhất đã bị ghi đè. Hãy đồng bộ dữ liệu ngay.';
+
+  /// The band speaks [supportedVersion]; anything else is refused at connect.
+  bool get compatible => version == supportedVersion;
+
+  /// The band's log filled up and its oldest records were overwritten; clears once all is synced.
+  bool get logOverflowed => flags & logOverflow != 0;
+
   /// The band's body temperature offset was calibrated, not the default.
   bool get temperatureCalibrated => flags & tempCalibrated != 0;
 

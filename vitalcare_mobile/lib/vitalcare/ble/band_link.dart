@@ -157,9 +157,13 @@ class BandLink {
       await status.setNotifyValue(true);
       await link._sync.setNotifyValue(true);
       final current = await status.read();
-      if (current.length >= 19) {
-        link.status.value = BandStatus.fromBytes(current);
+      final first = current.length >= 19 ? BandStatus.fromBytes(current) : null;
+      // Another protocol's bytes would read as wrong numbers: nothing is kept or sent from it.
+      if (first == null || !first.compatible) {
+        await link.disconnect();
+        throw const BandException(BandStatus.incompatibleMessage);
       }
+      link.status.value = first;
       await link._control.write(BandCommand.setTime(DateTime.now()));
       return link;
     } on BandException {

@@ -284,6 +284,20 @@ void main() {
     expect(BandCommand.calibrateTemp(36.4), hasLength(3));
   });
 
+  test(
+    'only a protocol 2 status is compatible; 0x08 says the log overflowed',
+    () {
+      BandStatus status(int version, int flags) =>
+          BandStatus.fromBytes([version, flags, 80, ...List.filled(16, 0)]);
+      expect(status(2, 0x01).compatible, isTrue);
+      expect(status(1, 0x01).compatible, isFalse);
+      expect(status(3, 0x01).compatible, isFalse);
+      expect(status(2, 0x01 | 0x08).logOverflowed, isTrue);
+      expect(status(2, 0x01 | 0x10).logOverflowed, isFalse);
+      expect(BandStatus.incompatibleMessage, contains('chưa tương thích'));
+    },
+  );
+
   test('the status says calibrated by its 0x10 flag', () {
     BandStatus status(int flags) =>
         BandStatus.fromBytes([2, flags, 80, ...List.filled(16, 0)]);

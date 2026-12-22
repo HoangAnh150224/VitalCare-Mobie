@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api/api.dart';
 import '../ble/band_link.dart';
+import '../ble/band_protocol.dart';
 import '../ble/band_watch.dart';
 import 'common.dart';
 import 'measurement_result_screen.dart';
@@ -160,6 +161,9 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     }
     final alert = BandWatch.alert.value;
     if (alert != null) return alert;
+    if (_link!.status.value?.logOverflowed ?? false) {
+      return BandStatus.overflowMessage;
+    }
     final pending = _link!.status.value?.pendingSegments ?? 0;
     final every = 'Tự đồng bộ mỗi ${BandWatch.cycleMinutes} phút.';
     return pending > 0
