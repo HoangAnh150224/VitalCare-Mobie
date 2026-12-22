@@ -82,6 +82,20 @@ class LiveSample {
   /// and flagged on screen.
   bool get bodyTemperatureUncalibrated =>
       flags & BandFlag.tempUncalibrated != 0;
+
+  /// [metric] as the alert rules see it (see [_measure]).
+  num? valueOf(String metric) => _measure(
+    metric,
+    confidence: confidence,
+    heartRate: heartRateValid ? heartRate : null,
+    spo2: spo2Valid ? spo2 : null,
+    skin: skinTemperatureValid ? skinTemperature : null,
+    body: bodyTemperatureValid ? bodyTemperature : null,
+  );
+
+  /// The patient's rules (or the fallback ones) this sample breaks.
+  List<AlertThreshold> breaches(List<AlertThreshold> rules) =>
+      _breaches(rules, valueOf);
 }
 
 /// The band's state (`status`, 19 bytes).
@@ -275,6 +289,56 @@ int crc32(List<int> data, [int prev = 0]) {
   return c ^ 0xFFFFFFFF;
 }
 
+/// The rules a reading is held against at once, before any sync: the server's for the patient,
+/// or, when it gave none, SpO₂ under 90 % and a heart rate over 120.
+List<AlertThreshold> alertRules(List<AlertThreshold> server) =>
+    server.isEmpty ? fallbackAlertRules : server;
+
+const fallbackAlertRules = [
+  AlertThreshold('SPO2', true, 90),
+  AlertThreshold('HEART_RATE', false, 120),
+];
+
+/// Heart rate and SpO₂ below this confidence are not trusted to raise an alert.
+const minAlertConfidence = 80;
+
+/// One measure of a sample or record as the alert rules see it: null when it is not valid, a
+/// heart rate or SpO₂ below [minAlertConfidence], or a body temperature still settling.
+num? _measure(
+  String metric, {
+  required int confidence,
+  int? heartRate,
+  int? spo2,
+  double? skin,
+  double? body,
+}) => switch (metric) {
+  'HEART_RATE' => confidence >= minAlertConfidence ? heartRate : null,
+  'SPO2' => confidence >= minAlertConfidence ? spo2 : null,
+  'SKIN_TEMPERATURE' => skin,
+  'BODY_TEMPERATURE' => body,
+  _ => null,
+};
+
+/// The rules of [alertRules] for [server] that [valueOf] breaks.
+List<AlertThreshold> _breaches(
+  List<AlertThreshold> server,
+  num? Function(String metric) valueOf,
+) => [
+  for (final rule in alertRules(server))
+    if (rule.breachedBy(valueOf(rule.metric))) rule,
+];
+
+/// How far beyond its worst broken rule [value] is, to pick the gravest of several readings.
+num _margin(List<AlertThreshold> broken, String metric, num? value) {
+  num worst = 0;
+  for (final rule in broken) {
+    if (rule.metric != metric || value == null) continue;
+    final beyond = rule.below ? rule.threshold - value : value - rule.threshold;
+    if (beyond > worst) worst = beyond;
+  }
+  return worst;
+}
+
 /// The band's [BandFlag.alert] as the server takes a device's verdict, for a live sample and a
 /// stored record alike: CRITICAL on each valid measure outside NEWS2's normal band, with that
 /// band's edge. When the values are back inside it (a stored window's averages), the first valid
@@ -348,16 +412,28 @@ class BandRecord {
   /// patient. Such a row is kept as it is, never averaged away, so the server raises for it
   /// exactly what it raised when every row was uploaded.
   bool abnormal([List<AlertThreshold> rules = const []]) =>
-      bandAlerts.isNotEmpty ||
-      rules.any(
-        (rule) => rule.breachedBy(switch (rule.metric) {
-          'HEART_RATE' => heartRateValid ? hr : null,
-          'SPO2' => spo2Valid ? spo2 : null,
-          'SKIN_TEMPERATURE' => skinTemperatureValid ? skin : null,
-          'BODY_TEMPERATURE' => body,
-          _ => null,
-        }),
-      );
+      abnormalMeasures(rules).isNotEmpty;
+
+  /// The measures this record is abnormal in: by the band's flag, or by the patient's rules
+  /// (the fallback ones when the server gave none).
+  Set<String> abnormalMeasures(List<AlertThreshold> rules) => {
+    for (final alert in bandAlerts) alert['metric'] as String,
+    for (final rule in breaches(rules)) rule.metric,
+  };
+
+  /// [metric] as the alert rules see it (see [_measure]).
+  num? valueOf(String metric) => _measure(
+    metric,
+    confidence: confidence,
+    heartRate: heartRateValid ? hr : null,
+    spo2: spo2Valid ? spo2 : null,
+    skin: skinTemperatureValid ? skin : null,
+    body: bodyTemperatureValid ? body : null,
+  );
+
+  /// The patient's rules (or the fallback ones) this record breaks.
+  List<AlertThreshold> breaches(List<AlertThreshold> rules) =>
+      _breaches(rules, valueOf);
 
   List<Json> get bandAlerts => deviceAlerts(
     flags,
@@ -451,8 +527,23 @@ List<DeviceReading> aggregateRecords(
     for (final row in rows)
       if (row.timeValid) row,
   ]..sort((a, b) => a.ts.compareTo(b.ts));
+  // At most one abnormal row a minute for each measure, the gravest; the rest are averaged.
+  final gravest = <String, BandRecord>{};
   for (final row in ordered) {
-    if (row.abnormal(rules)) {
+    final broken = row.breaches(rules);
+    for (final metric in row.abnormalMeasures(rules)) {
+      final key = '${row.ts ~/ 60}/$metric';
+      final best = gravest[key];
+      if (best == null ||
+          _margin(broken, metric, row.valueOf(metric)) >
+              _margin(best.breaches(rules), metric, best.valueOf(metric))) {
+        gravest[key] = row;
+      }
+    }
+  }
+  final kept = gravest.values.toSet();
+  for (final row in ordered) {
+    if (kept.contains(row)) {
       final reading = row.toReading(deviceCode);
       if (reading != null) readings.add(reading);
     } else if (cycles.isEmpty || row.ts - cycles.last.first.ts >= seconds) {
@@ -501,15 +592,26 @@ List<DeviceReading> aggregateRecords(
   return readings;
 }
 
-/// When a live sample the band flagged [BandFlag.alert] is sent up at once: at the first one (the
-/// band has already confirmed it), then every [repeat] for as long as the flag stays.
+/// When a live sample is sent up at once, without waiting for the cycle: a measure breaking the
+/// patient's rules (the fallback ones when the server gave none) for [hold] samples in a row (a
+/// second each), or the band's own [BandFlag.alert] at once. Then again every [repeat] while it
+/// lasts, or at once when another measure joins; [retry] after a failed send.
 class LiveAlertDetector {
-  static const repeat = Duration(seconds: 5);
+  static const hold = 5;
+  static const repeat = Duration(seconds: 60);
+  static const retry = Duration(seconds: 15);
 
-  DateTime? _sentAt;
+  static const _band = 'BAND';
 
-  /// True while the last sample was flagged.
-  bool abnormal = false;
+  final _streaks = <String, int>{};
+  Set<String> _sent = const {};
+  DateTime? _nextAt;
+
+  /// What is abnormal now, in words; empty when nothing is.
+  List<String> texts = const [];
+
+  /// True while something was abnormal at the last sample.
+  bool get abnormal => texts.isNotEmpty;
 
   static List<Json> alertsOf(LiveSample s) => deviceAlerts(
     s.flags,
@@ -518,17 +620,41 @@ class LiveAlertDetector {
     bodyTemperature: s.bodyTemperatureValid ? s.bodyTemperature : null,
   );
 
-  /// The reading to send for [sample], or null when there is nothing to send now.
-  DeviceReading? check(LiveSample sample, String deviceCode, DateTime now) {
+  /// The reading to send for [sample] held against [rules], or null when there is nothing to
+  /// send now. Only the band's verdict goes up as `alerts`; the server weighs the rest itself.
+  DeviceReading? check(
+    LiveSample sample,
+    String deviceCode,
+    DateTime now, [
+    List<AlertThreshold> rules = const [],
+  ]) {
     final alerts = alertsOf(sample);
-    abnormal = alerts.isNotEmpty;
-    if (!abnormal) {
-      _sentAt = null;
+    final broken = sample.breaches(rules);
+    final measures = {for (final rule in broken) rule.metric};
+    _streaks.removeWhere((metric, _) => !measures.contains(metric));
+    for (final metric in measures) {
+      _streaks[metric] = (_streaks[metric] ?? 0) + 1;
+    }
+    final confirmed = {
+      for (final e in _streaks.entries)
+        if (e.value >= hold) e.key,
+      if (alerts.isNotEmpty) _band,
+    };
+    texts = [
+      ...alerts.map(alertText),
+      for (final rule in broken)
+        if (confirmed.contains(rule.metric)) alertText(rule.toAlert()),
+    ];
+    if (confirmed.isEmpty) {
+      _sent = const {};
+      _nextAt = null;
       return null;
     }
-    final sentAt = _sentAt;
-    if (sentAt != null && now.difference(sentAt) < repeat) return null;
-    _sentAt = now;
+    final next = _nextAt;
+    final joined = confirmed.difference(_sent).isNotEmpty;
+    if (!joined && next != null && now.isBefore(next)) return null;
+    _sent = confirmed;
+    _nextAt = now.add(repeat);
     return DeviceReading(
       clientRecordId: '$deviceCode-live-${now.millisecondsSinceEpoch ~/ 1000}',
       measuredAt: now,
@@ -543,6 +669,13 @@ class LiveAlertDetector {
       alerts: alerts,
     );
   }
+
+  /// The send at [now] failed (no network): try again within [retry], not a full [repeat].
+  void failed(DateTime now) {
+    final retryAt = now.add(retry);
+    final next = _nextAt;
+    if (next == null || retryAt.isBefore(next)) _nextAt = retryAt;
+  }
 }
 
 /// "SpO₂ dưới 96%", or "SpO₂ bất thường" when the band gave no threshold: an alert in words.
@@ -550,6 +683,7 @@ String alertText(Json alert) {
   final (name, unit) = switch (alert['metric']) {
     'SPO2' => ('SpO₂', '%'),
     'HEART_RATE' => ('Nhịp tim', ' lần/phút'),
+    'SKIN_TEMPERATURE' => ('Nhiệt độ da', '°C'),
     _ => ('Thân nhiệt', '°C'),
   };
   final threshold = alert['threshold'];

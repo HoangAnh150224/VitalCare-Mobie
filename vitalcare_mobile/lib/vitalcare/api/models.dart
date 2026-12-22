@@ -602,6 +602,13 @@ class AlertThreshold {
 
   bool breachedBy(num? value) =>
       value != null && (below ? value < threshold : value > threshold);
+
+  /// The rule as an alert is worded (`{metric, operator, threshold}`), for showing it.
+  Json toAlert() => {
+    'metric': metric,
+    'operator': below ? 'BELOW' : 'ABOVE',
+    'threshold': threshold,
+  };
 }
 
 class MyDevice {

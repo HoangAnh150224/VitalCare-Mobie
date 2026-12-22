@@ -212,33 +212,139 @@ void main() {
       isNull,
     );
   });
-  test(
-    'a live sample goes up when the band flags ALERT, at once, then every 5 seconds; never by the app alone',
-    () {
-      LiveSample sample(int spo2, int hr, int flags) => LiveSample.fromBytes([
-        0, 0, 0, 0, 0x44, 0x0e, hr, 0, spo2, 99, 3, flags, 1, 0, 0, 0x80, //
-      ]);
+  group('live alerts', () {
+    LiveSample sample({
+      int hr = 70,
+      int spo2 = 98,
+      int conf = 95,
+      int flags = 0,
+      int body = 3650,
+    }) => LiveSample.fromBytes([
+      0, 0, 0, 0, 0x48, 0x0d, hr & 0xff, hr >> 8, spo2, conf, 3, flags, 1, 0, //
+      body & 0xff, (body >> 8) & 0xff,
+    ]);
+    const clinic = [
+      AlertThreshold('HEART_RATE', true, 50),
+      AlertThreshold('HEART_RATE', false, 120),
+      AlertThreshold('SPO2', true, 94),
+      AlertThreshold('BODY_TEMPERATURE', false, 38.5),
+    ];
+    final t0 = DateTime.utc(2026, 12, 22);
+
+    /// The seconds at which [s] is sent, fed once a second for [seconds].
+    List<int> sends(
+      LiveSample s, {
+      int seconds = 30,
+      List<AlertThreshold> rules = clinic,
+    }) {
       final detector = LiveAlertDetector();
-      final t0 = DateTime.utc(2026, 11, 18);
-      DeviceReading? at(
-        int second,
-        int spo2, {
-        int hr = 70,
-        int flags = 0x10,
-      }) => detector.check(
-        sample(spo2, hr, flags),
-        'VC-1',
-        t0.add(Duration(seconds: second)),
-      );
+      return [
+        for (var i = 0; i < seconds; i++)
+          if (detector.check(s, 'VC-1', t0.add(Duration(seconds: i)), rules) !=
+              null)
+            i,
+      ];
+    }
 
-      // The same low numbers without the band's flag: the band is not CRITICAL, nor is the app.
-      for (var i = 0; i < 10; i++) {
-        expect(at(i, 85, hr: 135, flags: 0), isNull);
+    test('each measure breaking a rule for 5 s in a row goes up at once', () {
+      expect(sends(sample(hr: 45)), [4], reason: 'slow heart');
+      expect(sends(sample(hr: 130)), [4], reason: 'fast heart');
+      expect(sends(sample(spo2: 92)), [4], reason: 'low SpO₂');
+      expect(sends(sample(body: 3900)), [4], reason: 'high body temperature');
+      expect(sends(sample()), isEmpty, reason: 'all normal');
+    });
+
+    test(
+      'what goes up carries every measure and only the band verdict as alerts',
+      () {
+        final detector = LiveAlertDetector();
+        DeviceReading? sent;
+        for (var i = 0; i < 5; i++) {
+          sent = detector.check(sample(body: 3900), 'VC-1', t0, clinic);
+        }
+        expect(sent!.bodyTemperature, 39.0);
+        expect(sent.heartRate, 70);
+        expect(
+          sent.alerts,
+          isEmpty,
+          reason: 'the server weighs its rules itself',
+        );
+        expect(detector.texts, ['Thân nhiệt trên 38.5°C']);
+      },
+    );
+
+    test('a patient rule replaces the clinic one: SpO₂ under 85 %', () {
+      const own = [AlertThreshold('SPO2', true, 85)];
+      expect(sends(sample(spo2: 88), rules: own), isEmpty);
+      expect(sends(sample(spo2: 84), rules: own), [4]);
+    });
+
+    test(
+      'with no rules from the server, SpO₂ under 90 and a heart rate over 120',
+      () {
+        expect(sends(sample(spo2: 91), rules: const []), isEmpty);
+        expect(sends(sample(spo2: 89), rules: const []), [4]);
+        expect(sends(sample(hr: 121), rules: const []), [4]);
+        expect(sends(sample(hr: 45), rules: const []), isEmpty);
+      },
+    );
+
+    test(
+      'a settling body temperature and a low-confidence heart rate or SpO₂ raise nothing',
+      () {
+        expect(
+          sends(sample(body: 3900, flags: BandFlag.tempUnstable)),
+          isEmpty,
+        );
+        expect(sends(sample(spo2: 85, conf: 79)), isEmpty);
+        expect(sends(sample(hr: 140, conf: 50)), isEmpty);
+      },
+    );
+
+    test(
+      '10 minutes abnormal send at most 11 readings; another measure joining goes at once',
+      () {
+        expect(
+          sends(sample(spo2: 92), seconds: 600).length,
+          lessThanOrEqualTo(11),
+        );
+        final detector = LiveAlertDetector();
+        final sent = <int>[];
+        for (var i = 0; i < 40; i++) {
+          final s = i < 20 ? sample(spo2: 92) : sample(spo2: 92, hr: 130);
+          if (detector.check(s, 'VC-1', t0.add(Duration(seconds: i)), clinic) !=
+              null) {
+            sent.add(i);
+          }
+        }
+        expect(sent, [
+          4,
+          24,
+        ], reason: 'heart rate confirmed 5 s after it joined');
+      },
+    );
+
+    test('a failed send is retried within 15 seconds', () {
+      final detector = LiveAlertDetector();
+      final sent = <int>[];
+      for (var i = 0; i < 40; i++) {
+        final now = t0.add(Duration(seconds: i));
+        if (detector.check(sample(spo2: 92), 'VC-1', now, clinic) != null) {
+          sent.add(i);
+          if (i == 4) detector.failed(now);
+        }
       }
-      expect(detector.abnormal, isFalse);
+      expect(sent, [4, 19]);
+    });
 
-      final sent = at(10, 85, hr: 135)!;
-      expect(sent.spo2, 85);
+    test('the band flag still goes up at once as CRITICAL, worded', () {
+      final detector = LiveAlertDetector();
+      final sent = detector.check(
+        sample(spo2: 85, hr: 135, flags: 0x10),
+        'VC-1',
+        t0,
+        clinic,
+      )!;
       expect(sent.toJson()['alerts'], [
         {
           'metric': 'SPO2',
@@ -253,19 +359,12 @@ void main() {
           'threshold': 90,
         },
       ]);
-      expect(sent.alerts.map(alertText), [
-        'SpO₂ dưới 96%',
-        'Nhịp tim trên 90 lần/phút',
-      ]);
-      expect(at(13, 85), isNull, reason: 'not again within 5 seconds');
-      expect(at(15, 85), isNotNull);
-      expect(at(16, 97, flags: 0), isNull);
-      expect(detector.abnormal, isFalse);
-      // Flagged with values back in the normal band: still CRITICAL, worded without a threshold.
-      final latched = at(17, 97)!;
-      expect(latched.alerts, [
-        {'metric': 'SPO2', 'severity': 'CRITICAL'},
-      ]);
+      expect(detector.texts.first, 'SpO₂ dưới 96%');
+      final latched = LiveAlertDetector().check(
+        sample(flags: 0x10),
+        'VC-1',
+        t0,
+      )!;
       expect(alertText(latched.alerts.single), 'SpO₂ bất thường');
       // A normal reading carries no alerts key at all.
       expect(
@@ -275,8 +374,8 @@ void main() {
         ).toJson().containsKey('alerts'),
         isFalse,
       );
-    },
-  );
+    });
+  });
 
   test('calibrateTemp encodes 0x07 and the reference x100, little-endian', () {
     expect(toHex(BandCommand.calibrateTemp(36.40)), '07380e');
@@ -557,8 +656,8 @@ void main() {
           row(
             1,
             hr: 45,
-          ), // slow heart: not abnormal to the app, a rule to the server
-          row(2, spo2: 92, conf: 40), // the server does not weigh confidence
+          ), // slow heart: not abnormal by the fallback rules, a rule to the server
+          row(2, spo2: 92, conf: 40), // too unsure to raise anything: averaged
           row(3, skin: 38.0),
           row(4, hr: 45, flags: BandFlag.bioInvalid), // not a heart rate at all
           row(5),
@@ -566,15 +665,76 @@ void main() {
         // Without the rules everything is averaged away: that is what must not happen.
         expect(aggregateRecords(rows, 10, 'B'), hasLength(1));
         final readings = aggregateRecords(rows, 10, 'B', rules: rules);
-        expect(readings, hasLength(4));
+        expect(readings, hasLength(3));
         expect(readings.where((r) => r.heartRate == 45), hasLength(1));
-        expect(readings.where((r) => r.spo2 == 92), hasLength(1));
         expect(readings.where((r) => r.skinTemperature == 38.0), hasLength(1));
         final average = readings.firstWhere(
           (r) => r.clientRecordId == 'B-${start + 50}',
         );
         expect(average.heartRate, 70);
-        expect(average.spo2, 97);
+        expect(average.spo2, 95.8);
+      },
+    );
+
+    test('at most one abnormal row a minute for each measure, the gravest', () {
+      const rules = [
+        AlertThreshold('SPO2', true, 94),
+        AlertThreshold('HEART_RATE', false, 120),
+      ];
+      // start is on a minute: rows 0-5 are its first minute, 6-11 the next.
+      final rows = [
+        row(0, spo2: 93),
+        row(1, spo2: 88),
+        row(2, spo2: 91, hr: 130),
+        row(3, spo2: 90),
+        row(6, spo2: 92),
+        row(7, spo2: 92),
+        row(8),
+      ];
+      final readings = aggregateRecords(rows, 10, 'B', rules: rules);
+      final kept = readings
+          .where((r) => r.clientRecordId != 'B-${start + 80}')
+          .toList();
+      expect(
+        [for (final r in kept) r.clientRecordId],
+        [
+          'B-${start + 10}', // SpO₂ 88, the lowest of the first minute
+          'B-${start + 20}', // the only fast heart rate of the first minute
+          'B-${start + 60}', // SpO₂ 92, the first of two equal ones in the next
+        ],
+      );
+      final average = readings.last;
+      expect(average.clientRecordId, 'B-${start + 80}');
+      expect(
+        average.spo2,
+        93,
+        reason: 'the rows not kept are averaged: 93, 90, 92, 97',
+      );
+    });
+
+    test(
+      'a settling body temperature is not abnormal in a stored row either',
+      () {
+        const rules = [AlertThreshold('BODY_TEMPERATURE', false, 38.5)];
+        final hot = BandRecord(
+          ts: start,
+          skin: 33,
+          body: 39.2,
+          hr: 70,
+          spo2: 97,
+          confidence: 95,
+        );
+        expect(hot.abnormal(rules), isTrue);
+        final settling = BandRecord(
+          ts: start,
+          skin: 33,
+          body: 39.2,
+          hr: 70,
+          spo2: 97,
+          confidence: 95,
+          flags: BandFlag.tempUnstable,
+        );
+        expect(settling.abnormal(rules), isFalse);
       },
     );
 

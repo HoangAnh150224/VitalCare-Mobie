@@ -101,9 +101,14 @@ abstract final class BandWatch {
     _samples?.cancel();
     final detector = LiveAlertDetector();
     _samples = band.live.listen((sample) {
-      final reading = detector.check(sample, band.deviceCode, DateTime.now());
+      final reading = detector.check(
+        sample,
+        band.deviceCode,
+        DateTime.now(),
+        thresholds,
+      );
       if (!detector.abnormal) alert.value = null;
-      if (reading != null) _send(band, reading);
+      if (reading != null) _send(band, reading, detector);
     });
     band.connected.addListener(_onConnection);
     link.value = band;
@@ -163,16 +168,21 @@ abstract final class BandWatch {
     await band?.disconnect();
   }
 
-  static Future<void> _send(BandLink band, DeviceReading reading) async {
+  static Future<void> _send(
+    BandLink band,
+    DeviceReading reading,
+    LiveAlertDetector detector,
+  ) async {
     alert.value =
-        '${reading.alerts.map(alertText).join(', ')}. '
+        '${detector.texts.join(', ')}. '
         'Đang báo cho phòng khám và người chăm sóc.';
     try {
       await Api.instance.devices.uploadReadings(band.deviceCode, [
         reading,
       ], battery: band.status.value?.battery);
     } catch (_) {
-      // Sent again at the detector's next repeat while the reading stays abnormal.
+      // No network: sent again within the detector's retry while it stays abnormal.
+      detector.failed(DateTime.now());
     }
   }
 
