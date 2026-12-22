@@ -2,16 +2,24 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../api/models.dart';
 import '../ble/band_link.dart';
 import '../ble/band_protocol.dart';
+import '../ble/band_watch.dart';
 import 'common.dart';
 
-/// Calibrates the band's body temperature to an oral thermometer (control 0x07). The band only
-/// takes it once its reading has settled, so the screen shows that first.
+/// Calibrates the band's body temperature to an oral thermometer (control 0x07), or puts it back
+/// to the default (0x06). The band only takes a calibration once its reading has settled, so the
+/// button waits for that and says why.
 class TemperatureCalibrationScreen extends StatefulWidget {
-  const TemperatureCalibrationScreen({super.key, required this.link});
+  const TemperatureCalibrationScreen({
+    super.key,
+    required this.link,
+    required this.device,
+  });
 
   final BandLink link;
+  final MyDevice device;
 
   @override
   State<TemperatureCalibrationScreen> createState() =>
@@ -35,12 +43,14 @@ class _TemperatureCalibrationScreenState
     super.initState();
     _samples = widget.link.live.listen((s) => setState(() => _last = s));
     widget.link.status.addListener(_refresh);
+    widget.link.connected.addListener(_refresh);
   }
 
   @override
   void dispose() {
     _samples.cancel();
     widget.link.status.removeListener(_refresh);
+    widget.link.connected.removeListener(_refresh);
     _reference.dispose();
     super.dispose();
   }
@@ -52,24 +62,24 @@ class _TemperatureCalibrationScreenState
   bool get _calibrated =>
       widget.link.status.value?.temperatureCalibrated ?? false;
 
+  bool get _linked => widget.link.connected.value;
+
+  String? get _blocker => calibrationBlocker(_last, connected: _linked);
+
   String get _reading {
-    final last = _last;
-    if (last == null || !last.hasFinger) {
-      return 'Chưa nhận được số đo. Hãy đeo thiết bị sát cổ tay.';
-    }
-    final skin = last.skinTemperatureValid
-        ? 'Nhiệt độ da ${last.skinTemperature!.toStringAsFixed(1)} °C. '
-        : '';
-    return last.bodyTemperatureValid
-        ? '$skinĐã ổn định nhiệt, có thể hiệu chuẩn.'
-        : '$skinĐang chờ ổn định nhiệt...';
+    final blocker = _blocker;
+    if (blocker != null) return blocker;
+    return 'Nhiệt độ da ${_last!.skinTemperature!.toStringAsFixed(1)} °C. '
+        'Đã ổn định nhiệt, có thể hiệu chuẩn.';
   }
 
   Future<void> _calibrate() async {
+    final last = _last;
+    if (_blocker != null || last == null) return;
     final reference = double.tryParse(
       _reference.text.trim().replaceAll(',', '.'),
     );
-    final problem = calibrationProblem(_last, reference);
+    final problem = referenceProblem(last, reference);
     if (problem != null) {
       setState(() => _error = problem);
       return;
@@ -84,11 +94,16 @@ class _TemperatureCalibrationScreenState
       if (!ok) {
         setState(
           () => _error =
-              'Thiết bị từ chối hiệu chuẩn: nhiệt độ chưa ổn định hoặc số tham chiếu không hợp lý. '
-              'Hãy đeo thêm vài phút rồi thử lại.',
+              'Hiệu chuẩn chưa thành công: sau 10 giây thiết bị chưa nhận số mới '
+              '(có thể nhiệt độ chưa ổn định). Hãy đeo thêm vài phút rồi thử lại.',
         );
         return;
       }
+      await Calibrations.save(
+        widget.device.deviceCode,
+        widget.device.assignedAt,
+      );
+      if (!mounted) return;
       showNotice(context, 'Đã hiệu chuẩn nhiệt độ cho thiết bị.');
       Navigator.pop(context);
     } catch (e) {
@@ -98,9 +113,25 @@ class _TemperatureCalibrationScreenState
     }
   }
 
+  Future<void> _reset() async {
+    setState(() {
+      _error = null;
+      _busy = true;
+    });
+    try {
+      await widget.link.resetTemperature();
+      await Calibrations.forget(widget.device.deviceCode);
+      if (mounted) showNotice(context, 'Đã đưa nhiệt độ về mặc định.');
+    } catch (e) {
+      if (mounted) setState(() => _error = errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final ready = _last?.bodyTemperatureValid ?? false;
+    final ready = _blocker == null;
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -177,7 +208,7 @@ class _TemperatureCalibrationScreenState
             ),
             const SizedBox(height: 20),
             FilledButton(
-              onPressed: _busy ? null : _calibrate,
+              onPressed: _busy || !ready ? null : _calibrate,
               style: FilledButton.styleFrom(
                 backgroundColor: _primary,
                 minimumSize: const Size.fromHeight(54),
@@ -200,6 +231,12 @@ class _TemperatureCalibrationScreenState
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: _busy || !_linked ? null : _reset,
+              style: TextButton.styleFrom(foregroundColor: _primary),
+              child: const Text('Đưa về mặc định'),
             ),
           ],
         ),

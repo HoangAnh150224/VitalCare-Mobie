@@ -75,6 +75,7 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
     try {
       await BandWatch.connect(
         device.deviceCode,
+        assignedAt: device.assignedAt,
         cycleMinutes: device.cycleMinutes,
         thresholds: device.thresholds,
       );
@@ -189,10 +190,12 @@ class _MeasurementScreenState extends State<MeasurementScreen> {
 
   void _calibrateTemperature() {
     final link = _link;
-    if (!_connected || link == null) return;
+    final device = _device;
+    if (!_connected || link == null || device == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => TemperatureCalibrationScreen(link: link),
+        builder: (_) =>
+            TemperatureCalibrationScreen(link: link, device: device),
       ),
     );
   }

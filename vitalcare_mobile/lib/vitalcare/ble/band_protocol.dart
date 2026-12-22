@@ -173,29 +173,67 @@ abstract final class BandCommand {
             ..setInt16(1, (celsius * 100).round(), Endian.little))
           .buffer
           .asUint8List();
+
+  /// Puts the body temperature offset back to the default (0x06 with -32768).
+  static Uint8List resetTempOffset() =>
+      (ByteData(3)
+            ..setUint8(0, 0x06)
+            ..setInt16(1, _noTemperature, Endian.little))
+          .buffer
+          .asUint8List();
 }
 
-/// Why [reference] (an oral thermometer's °C) cannot calibrate the band as [last] reads, in
-/// Vietnamese; null when it can. Mirrors the band's own refusals (not settled, offset off
-/// 0–8 °C from the skin), which it does not report back.
-String? calibrationProblem(LiveSample? last, double? reference) {
-  if (reference == null || reference < 34 || reference > 42) {
-    return 'Nhập nhiệt độ đo bằng nhiệt kế, từ 34 đến 42 °C.';
+/// Why the band cannot be calibrated now, in Vietnamese; null when it can. The band refuses a
+/// calibration until its reading has settled, and does not say so, so the app waits for it.
+String? calibrationBlocker(LiveSample? last, {required bool connected}) {
+  if (!connected) {
+    return 'Thiết bị đo chưa kết nối. Hãy kết nối lại ở màn Đo sức khỏe.';
   }
   if (last == null || !last.hasFinger) {
-    return 'Chưa nhận được số đo từ thiết bị. Hãy đeo thiết bị sát cổ tay rồi thử lại.';
+    return 'Chưa nhận được số đo từ thiết bị. Hãy đeo thiết bị sát cổ tay.';
   }
   if (!last.bodyTemperatureValid || !last.skinTemperatureValid) {
     return 'Thiết bị chưa ổn định nhiệt nên chưa hiệu chuẩn được. '
-        'Hãy đeo sát cổ tay ít nhất 15 phút rồi thử lại.';
-  }
-  final offset = reference - last.skinTemperature!;
-  if (offset < 0 || offset > 8) {
-    return 'Nhiệt độ ${reference.toStringAsFixed(1)} °C chênh quá xa nhiệt độ da '
-        '(${last.skinTemperature!.toStringAsFixed(1)} °C). Hãy kiểm tra lại số trên nhiệt kế.';
+        'Hãy đeo sát cổ tay ít nhất 15 phút.';
   }
   return null;
 }
+
+/// Why [reference] (an oral thermometer's °C) cannot calibrate the band at [last]'s skin
+/// temperature, in Vietnamese; null when it can. The band takes offsets of 0–8 °C only.
+String? referenceProblem(LiveSample last, double? reference) {
+  if (reference == null || reference < 34 || reference > 43) {
+    return 'Nhập nhiệt độ đo bằng nhiệt kế, từ 34 đến 43 °C.';
+  }
+  final skin = last.skinTemperature;
+  final offset = skin == null ? null : reference - skin;
+  if (offset == null || offset < 0 || offset > 8) {
+    return 'Nhiệt độ ${reference.toStringAsFixed(1)} °C chênh quá xa nhiệt độ da '
+        '(${skin?.toStringAsFixed(1) ?? '--'} °C). Hãy kiểm tra lại số trên nhiệt kế.';
+  }
+  return null;
+}
+
+/// The band took a calibration to [reference]: its status says calibrated and its settled body
+/// temperature now reads [reference] within 0.2 °C.
+bool calibrationTook(BandStatus? status, LiveSample sample, double reference) =>
+    (status?.temperatureCalibrated ?? false) &&
+    sample.bodyTemperatureValid &&
+    !sample.bodyTemperatureUncalibrated &&
+    (sample.bodyTemperature! - reference).abs() <= 0.2 + 1e-9;
+
+/// What the phone saves for a band it calibrated: the band's assignment, so a calibration made
+/// for an earlier patient (or one this phone never made) does not match.
+String calibrationTag(DateTime? assignedAt) =>
+    assignedAt?.toUtc().toIso8601String() ?? '';
+
+/// The band carries a calibration this phone did not make for its current assignment: it goes
+/// back to the default offset before anything is measured or synced.
+bool mustResetCalibration(
+  BandStatus status,
+  String? savedTag,
+  DateTime? assignedAt,
+) => status.temperatureCalibrated && savedTag != calibrationTag(assignedAt);
 
 /// One notification of `sync`: a 5-byte header and its payload.
 class SyncPacket {

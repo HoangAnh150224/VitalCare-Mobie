@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/api.dart';
 import 'band_link.dart';
@@ -58,8 +59,11 @@ abstract final class BandWatch {
   static Timer? _cycle;
   static bool _reconnecting = false;
 
+  /// Connects to [deviceCode], worn by the patient since [assignedAt]. A calibration on the band
+  /// that this phone did not make for that assignment is reset first (KAN-173).
   static Future<BandLink> connect(
     String deviceCode, {
+    DateTime? assignedAt,
     int cycleMinutes = 10,
     List<AlertThreshold> thresholds = const [],
   }) async {
@@ -67,6 +71,20 @@ abstract final class BandWatch {
     BandWatch.cycleMinutes = cycleMinutes < 1 ? 1 : cycleMinutes;
     BandWatch.thresholds = thresholds;
     final band = await BandLink.connect(deviceCode);
+    final status = band.status.value;
+    try {
+      if (status != null &&
+          mustResetCalibration(
+            status,
+            await Calibrations.saved(deviceCode),
+            assignedAt,
+          )) {
+        await band.resetTemperature();
+      }
+    } catch (_) {
+      await band.disconnect();
+      rethrow;
+    }
     _attach(band);
     return band;
   }
@@ -182,4 +200,23 @@ abstract final class BandWatch {
       _reconnecting = false;
     }
   }
+}
+
+/// The calibrations this phone made, one per band: the [calibrationTag] of the assignment it was
+/// made for. Kept on the phone only, so a new phone or a reinstall calibrates again.
+abstract final class Calibrations {
+  static String _key(String deviceCode) =>
+      'band_calibration_${deviceCode.toUpperCase()}';
+
+  static Future<String?> saved(String deviceCode) async =>
+      (await SharedPreferences.getInstance()).getString(_key(deviceCode));
+
+  static Future<void> save(String deviceCode, DateTime? assignedAt) async =>
+      (await SharedPreferences.getInstance()).setString(
+        _key(deviceCode),
+        calibrationTag(assignedAt),
+      );
+
+  static Future<void> forget(String deviceCode) async =>
+      (await SharedPreferences.getInstance()).remove(_key(deviceCode));
 }

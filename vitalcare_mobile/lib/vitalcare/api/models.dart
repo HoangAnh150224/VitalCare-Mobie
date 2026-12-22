@@ -618,6 +618,7 @@ class MyDevice {
     this.lastSeenAt,
     this.lastSyncAt,
     this.pairedAt,
+    this.assignedAt,
     this.pairedWithMe = false,
     this.cycleMinutes = 10,
     this.thresholds = const [],
@@ -636,6 +637,7 @@ class MyDevice {
     lastSeenAt: _instant(json['lastSeenAt']),
     lastSyncAt: _instant(json['lastSyncAt']),
     pairedAt: _instant(json['pairedAt']),
+    assignedAt: _instant(json['assignedAt']),
     pairedWithMe: _bool(json['pairedWithMe']),
     cycleMinutes: _int(json['cycleMinutes']) ?? 10,
     thresholds: [
@@ -666,6 +668,9 @@ class MyDevice {
   final DateTime? lastSeenAt;
   final DateTime? lastSyncAt;
   final DateTime? pairedAt;
+
+  /// When the band was handed to this patient; a calibration belongs to one assignment.
+  final DateTime? assignedAt;
   final bool pairedWithMe;
 
   bool get online => connectivity == 'ONLINE';

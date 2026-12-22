@@ -305,22 +305,101 @@ void main() {
     expect(status(0x01).temperatureCalibrated, isFalse);
   });
 
+  test('resetTempOffset sends 0x06 with -32768', () {
+    expect(toHex(BandCommand.resetTempOffset()), '060080');
+  });
+
+  // skin 33.60 °C, body 35.80 °C unless given, finger on; flags as given.
+  LiveSample warm(int flags, {int body = 0x0dfc}) => LiveSample.fromBytes([
+    0, 0, 0, 0, 0x20, 0x0d, 70, 0, 98, 95, 3, flags, 1, 0, //
+    body & 0xff, body >> 8,
+  ]);
+  BandStatus status(int flags) =>
+      BandStatus.fromBytes([2, flags, 80, ...List.filled(16, 0)]);
+
   test(
-    'calibration is refused before the band has settled or with an implausible reference',
+    'calibrating waits for a connected, settled band and a plausible reference',
     () {
-      // skin 33.60 °C, body 35.80 °C, finger on; flags as given.
-      LiveSample sample(int flags) => LiveSample.fromBytes([
-        0, 0, 0, 0, 0x20, 0x0d, 70, 0, 98, 95, 3, flags, 1, 0, 0xfc, 0x0d, //
-      ]);
-      expect(calibrationProblem(sample(0x80), 36.4), isNull);
+      expect(calibrationBlocker(warm(0x80), connected: true), isNull);
       expect(
-        calibrationProblem(sample(0x80 | 0x40), 36.4),
+        calibrationBlocker(warm(0x80), connected: false),
+        contains('chưa kết nối'),
+      );
+      expect(
+        calibrationBlocker(null, connected: true),
+        contains('Chưa nhận được'),
+      );
+      expect(
+        calibrationBlocker(warm(0x80 | 0x40), connected: true),
         contains('chưa ổn định nhiệt'),
       );
-      expect(calibrationProblem(null, 36.4), contains('Chưa nhận được'));
-      expect(calibrationProblem(sample(0x80), null), contains('từ 34 đến 42'));
-      expect(calibrationProblem(sample(0x80), 45), contains('từ 34 đến 42'));
-      expect(calibrationProblem(sample(0x80), 41.9), contains('chênh quá xa'));
+      expect(referenceProblem(warm(0x80), 36.4), isNull);
+      expect(referenceProblem(warm(0x80), null), contains('từ 34 đến 43'));
+      expect(referenceProblem(warm(0x80), 33.9), contains('từ 34 đến 43'));
+      expect(referenceProblem(warm(0x80), 43.1), contains('từ 34 đến 43'));
+      expect(
+        referenceProblem(warm(0x80), 41.7),
+        contains('chênh quá xa'),
+        reason: 'offset 8.1 °C',
+      );
+      expect(
+        referenceProblem(warm(0x80), 41.6),
+        isNull,
+        reason: 'offset 8.0 °C',
+      );
+    },
+  );
+
+  test(
+    'a calibration took only when calibrated and reading the reference within 0.2 °C',
+    () {
+      // body 36.30 °C = 0x0e2e, calibrated (no 0x80).
+      final after = warm(0, body: 0x0e2e);
+      expect(calibrationTook(status(0x11), after, 36.4), isTrue);
+      expect(calibrationTook(status(0x11), after, 36.5), isTrue);
+      expect(calibrationTook(status(0x11), after, 36.6), isFalse);
+      expect(
+        calibrationTook(status(0x01), after, 36.4),
+        isFalse,
+        reason: 'status not calibrated',
+      );
+      expect(
+        calibrationTook(status(0x11), warm(0x80, body: 0x0e2e), 36.4),
+        isFalse,
+      );
+      expect(
+        calibrationTook(status(0x11), warm(0x40, body: 0x0e2e), 36.4),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'a calibration not made on this phone for this assignment is reset at connect',
+    () {
+      final assigned = DateTime.utc(2026, 12, 1, 8);
+      final tag = calibrationTag(assigned);
+      expect(
+        mustResetCalibration(status(0x11), tag, assigned),
+        isFalse,
+        reason: 'ours',
+      );
+      expect(
+        mustResetCalibration(status(0x11), null, assigned),
+        isTrue,
+        reason: 'never here',
+      );
+      expect(
+        mustResetCalibration(status(0x11), tag, DateTime.utc(2026, 12, 20)),
+        isTrue,
+        reason: 'handed to someone else since',
+      );
+      expect(
+        mustResetCalibration(status(0x01), null, assigned),
+        isFalse,
+        reason: 'default already',
+      );
+      expect(calibrationTag(DateTime.parse('2026-12-01T15:00:00+07:00')), tag);
     },
   );
 
